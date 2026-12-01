@@ -1,93 +1,144 @@
-import { useState } from 'react';
-import API from '../api/axios';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { getSession } from '../api/examGuardApi';
+import Alert from '../components/Alert';
+import PortalLayout from '../components/PortalLayout';
+import StatusBadge from '../components/StatusBadge';
+import { getApiErrorMessage } from '../utils/apiError';
+import formatDateTime from '../utils/formatDateTime';
+
+const SESSION_STORAGE_KEY = 'examguard:last-session-id';
 
 export default function ExamDashboard() {
-    const [candidateId, setCandidateId] = useState('');
-    const [sessionId, setSessionId] = useState(null);
-    const [status, setStatus] = useState('');
-    const [message, setMessage] = useState('');
+    const [savedSessionId, setSavedSessionId] = useState(
+        () => sessionStorage.getItem(SESSION_STORAGE_KEY) || '',
+    );
+    const [session, setSession] = useState(null);
+    const [loadedSessionId, setLoadedSessionId] = useState('');
+    const [error, setError] = useState('');
+    const loading = Boolean(savedSessionId) && loadedSessionId !== savedSessionId;
 
-    const startExam = async () => {
-        try {
-            const res = await API.post('/sessions/start', { candidate_id: parseInt(candidateId) });
-            setSessionId(res.data.id);
-            setStatus(res.data.status);
-            setMessage(`✅ Exam started! Session ID: ${res.data.id}`);
-        } catch (err) {
-            setMessage(`❌ ${err.response?.data?.detail}`);
-        }
-    };
+    useEffect(() => {
+        if (!savedSessionId) return undefined;
 
-    const pauseExam = async () => {
-        const res = await API.post(`/sessions/${sessionId}/pause`);
-        setStatus(res.data.status);
-        setMessage('⏸️ Exam paused.');
-    };
+        let mounted = true;
+        getSession(savedSessionId)
+            .then(({ data }) => {
+                if (mounted) {
+                    setSession(data);
+                    setLoadedSessionId(savedSessionId);
+                }
+            })
+            .catch((requestError) => {
+                if (!mounted) return;
+                if (requestError.response?.status === 404) {
+                    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                    setSavedSessionId('');
+                    setLoadedSessionId(savedSessionId);
+                    return;
+                }
+                setError(getApiErrorMessage(requestError, 'Could not load the saved session.'));
+                setLoadedSessionId(savedSessionId);
+            });
 
-    const resumeExam = async () => {
-        const res = await API.post(`/sessions/${sessionId}/resume`);
-        setStatus(res.data.status);
-        setMessage('▶️ Exam resumed.');
-    };
-
-    const submitExam = async () => {
-        const res = await API.post(`/sessions/${sessionId}/submit`);
-        setStatus(res.data.status);
-        setMessage(`✅ Exam submitted at ${new Date(res.data.end_time).toLocaleTimeString()}`);
-    };
-
-    const handleLogout = () => {
-        localStorage.clear();
-        window.location.href = '/login';
-    };
+        return () => { mounted = false; };
+    }, [savedSessionId]);
 
     return (
-        <div style={styles.container}>
-            <div style={styles.header}>
-                <h2>📝 Exam Dashboard</h2>
-                <button onClick={handleLogout} style={styles.logoutBtn}>Logout</button>
+        <PortalLayout
+            area="candidate"
+            title="Candidate dashboard"
+            description="Start a monitored session or check one you started in this browser."
+        >
+            {error && <Alert>{error}</Alert>}
+            <section className="welcome-strip">
+                <div className="welcome-strip__copy">
+                    <span className="eyebrow">CANDIDATE DASHBOARD</span>
+                    <h2>Start a session or check your current session.</h2>
+                    <p>
+                        Your account is linked to each session. The status shown here comes from the API.
+                    </p>
+                </div>
+                <div className="welcome-strip__art" aria-hidden="true">
+                    <span className="welcome-strip__ring" />
+                    <span className="welcome-strip__check">✓</span>
+                </div>
+            </section>
+
+            <div className="dashboard-grid">
+                <section className="surface-card current-session-card">
+                    <div className="card-heading">
+                        <div>
+                            <span className="eyebrow">SESSION STATUS</span>
+                            <h2>{session ? `Session #${session.id}` : 'No session started in this browser'}</h2>
+                        </div>
+                        {session && <StatusBadge status={session.status} />}
+                    </div>
+                    {loading ? (
+                        <div className="loading-line"><span className="spinner spinner--dark" /> Checking your session…</div>
+                    ) : session ? (
+                        <>
+                            <div className="session-meta">
+                                <div><span>Started</span><strong>{formatDateTime(session.start_time)}</strong></div>
+                                <div><span>Candidate ID</span><strong>{session.candidate_id}</strong></div>
+                            </div>
+                            <Link
+                                className="button button--primary"
+                                to={`/candidate/session/${session.id}`}
+                            >
+                                Open session <span aria-hidden="true">→</span>
+                            </Link>
+                        </>
+                    ) : (
+                        <>
+                            <p className="card-copy">
+                                Start a monitored session. The API does not provide exam questions
+                                or a session history list.
+                            </p>
+                            <Link className="button button--primary" to="/candidate/instructions">
+                                Prepare a session <span aria-hidden="true">→</span>
+                            </Link>
+                        </>
+                    )}
+                </section>
+
+                <section className="surface-card profile-unavailable-card">
+                    <div className="card-heading">
+                        <div>
+                            <span className="eyebrow">ACCOUNT</span>
+                            <h2>                            Candidate account</h2>
+                        </div>
+                        <span className="card-icon" aria-hidden="true">ID</span>
+                    </div>
+                    <p className="card-copy">
+                        The API does not provide candidate profile details or registration photos.
+                        Session actions are linked to your signed-in candidate account.
+                    </p>
+                    <div className="api-support-note">
+                        <span className="api-support-note__dot" />
+                        Signed-in candidate account
+                    </div>
+                </section>
             </div>
 
-            {!sessionId ? (
-                <div>
-                    <input
-                        placeholder="Enter your Candidate ID"
-                        value={candidateId}
-                        onChange={(e) => setCandidateId(e.target.value)}
-                        style={styles.input}
-                    />
-                    <button onClick={startExam} style={styles.startBtn}>▶ Start Exam</button>
-                </div>
-            ) : (
-                <div>
-                    <div style={styles.statusBox}>
-                        <p><strong>Session ID:</strong> {sessionId}</p>
-                        <p><strong>Status:</strong> <span style={{ color: statusColor(status) }}>{status}</span></p>
+            <section className="surface-card checklist-card">
+                <div className="card-heading">
+                    <div>
+                        <span className="eyebrow">BEFORE YOU BEGIN</span>
+                        <h2>Before you start</h2>
                     </div>
-                    <div style={styles.buttonRow}>
-                        <button onClick={pauseExam} disabled={status !== 'IN_PROGRESS'} style={styles.pauseBtn}>⏸ Pause</button>
-                        <button onClick={resumeExam} disabled={status !== 'PAUSED'} style={styles.resumeBtn}>▶ Resume</button>
-                        <button onClick={submitExam} disabled={status === 'SUBMITTED'} style={styles.submitBtn}>✅ Submit</button>
-                    </div>
+                    <Link to="/candidate/instructions" className="subtle-link">View instructions →</Link>
                 </div>
-            )}
-            {message && <p style={styles.message}>{message}</p>}
-        </div>
+                <div className="checklist-grid">
+                    <div className="checklist-item"><span>01</span><p>Use a supported browser and allow camera access.</p></div>
+                    <div className="checklist-item"><span>02</span><p>Keep this tab open while your session is in progress.</p></div>
+                    <div className="checklist-item"><span>03</span><p>The score is a review aid, not proof of misconduct.</p></div>
+                </div>
+            </section>
+            <p className="dashboard-disclaimer">
+                The API does not provide a session history list. This dashboard can reopen only a
+                session started in this browser.
+            </p>
+        </PortalLayout>
     );
 }
-
-const statusColor = (s) => ({ IN_PROGRESS: 'green', PAUSED: 'orange', SUBMITTED: 'blue' }[s] || 'gray');
-
-const styles = {
-    container: { maxWidth: '500px', margin: '60px auto', padding: '30px', border: '1px solid #ccc', borderRadius: '10px' },
-    header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
-    input: { width: '100%', padding: '10px', fontSize: '16px', marginBottom: '15px', borderRadius: '6px', border: '1px solid #ddd' },
-    startBtn: { width: '100%', padding: '12px', backgroundColor: '#16a34a', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '16px' },
-    statusBox: { background: '#f9fafb', padding: '15px', borderRadius: '8px', marginBottom: '20px' },
-    buttonRow: { display: 'flex', gap: '10px' },
-    pauseBtn: { flex: 1, padding: '12px', backgroundColor: '#f59e0b', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
-    resumeBtn: { flex: 1, padding: '12px', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
-    submitBtn: { flex: 1, padding: '12px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
-    logoutBtn: { padding: '8px 16px', backgroundColor: '#ef4444', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
-    message: { marginTop: '20px', fontWeight: 'bold' }
-};

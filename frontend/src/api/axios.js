@@ -1,14 +1,15 @@
 import axios from 'axios';
+import { clearStoredAuth } from '../auth/session';
 
-// All API calls go to your FastAPI backend
+export const AUTH_EXPIRED_EVENT = 'examguard:auth-expired';
+
 const API = axios.create({
-    baseURL: 'http://127.0.0.1:8000',
+    baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000',
     headers: {
-        'Content-Type': 'application/json'
-    }
+        'Content-Type': 'application/json',
+    },
 });
 
-// Automatically attach JWT token to every request if logged in
 API.interceptors.request.use((config) => {
     const token = localStorage.getItem('token');
     if (token) {
@@ -16,5 +17,16 @@ API.interceptors.request.use((config) => {
     }
     return config;
 });
+
+API.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        if (error.response?.status === 401 && !error.config?.skipAuthExpiry) {
+            clearStoredAuth();
+            window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+        }
+        return Promise.reject(error);
+    },
+);
 
 export default API;

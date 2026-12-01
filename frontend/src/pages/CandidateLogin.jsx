@@ -1,45 +1,97 @@
 import { useState } from 'react';
-import API from '../api/axios';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
+import Alert from '../components/Alert';
+import AuthLayout from '../components/AuthLayout';
+import LoadingButton from '../components/LoadingButton';
+import { loginCandidate } from '../api/examGuardApi';
+import { getApiErrorMessage } from '../utils/apiError';
 
 export default function CandidateLogin() {
     const [form, setForm] = useState({ email: '', password: '' });
-    const [message, setMessage] = useState('');
+    const [error, setError] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [showPassword, setShowPassword] = useState(false);
+    const { login } = useAuth();
     const navigate = useNavigate();
+    const location = useLocation();
 
-    const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
-
-    const handleSubmit = async (e) => {
-        e.preventDefault();
+    async function handleSubmit(event) {
+        event.preventDefault();
+        setError('');
+        setLoading(true);
         try {
-            const res = await API.post('/auth/login', form);
-            // Save token and role to browser localStorage
-            localStorage.setItem('token', res.data.access_token);
-            localStorage.setItem('role', res.data.role);
-            setMessage('✅ Login successful! Redirecting...');
-            setTimeout(() => navigate('/exam'), 1500);
-        } catch (err) {
-            setMessage(`❌ ${err.response?.data?.detail || 'Login failed'}`);
+            const { data } = await loginCandidate(form);
+            if (data.role !== 'candidate') {
+                throw new Error('The server did not return a candidate account.');
+            }
+            login(data.access_token, data.role);
+            navigate(location.state?.from?.pathname || '/candidate', { replace: true });
+        } catch (requestError) {
+            setError(
+                requestError.message === 'The server did not return a candidate account.'
+                    ? requestError.message
+                    : getApiErrorMessage(requestError, 'Unable to sign in. Check your email and password.'),
+            );
+        } finally {
+            setLoading(false);
         }
-    };
+    }
 
     return (
-        <div style={styles.container}>
-            <h2>Candidate Login</h2>
-            <form onSubmit={handleSubmit} style={styles.form}>
-                <input name="email" type="email" placeholder="Email" onChange={handleChange} style={styles.input} required />
-                <input name="password" type="password" placeholder="Password" onChange={handleChange} style={styles.input} required />
-                <button type="submit" style={styles.button}>Login</button>
+        <AuthLayout
+            variant="candidate-login"
+            steps={['Enter your email and password', 'Check your session', 'Continue to the dashboard']}
+            eyebrow="CANDIDATE ACCESS"
+            title="Welcome back"
+            description="Sign in to start a session or return to one you started in this browser."
+            footer={<>New to ExamGuard? <Link to="/register">Create a candidate account</Link></>}
+        >
+            {location.state?.expired && (
+                <Alert tone="warning" role="status">Your sign-in has expired. Please sign in again.</Alert>
+            )}
+            {error && <Alert>{error}</Alert>}
+            <form className="form-stack" onSubmit={handleSubmit}>
+                <label className="form-field">
+                    <span>Email address</span>
+                    <input
+                        type="email"
+                        name="email"
+                        autoComplete="email"
+                        placeholder="you@example.com"
+                        value={form.email}
+                        onChange={(event) => setForm({ ...form, email: event.target.value })}
+                        maxLength={150}
+                        required
+                    />
+                </label>
+                <label className="form-field">
+                    <span>Password</span>
+                    <span className="input-with-action">
+                        <input
+                            type={showPassword ? 'text' : 'password'}
+                            name="password"
+                            autoComplete="current-password"
+                            placeholder="Enter your password"
+                            value={form.password}
+                            onChange={(event) => setForm({ ...form, password: event.target.value })}
+                            required
+                        />
+                        <button
+                            type="button"
+                            className="input-action"
+                            onClick={() => setShowPassword((visible) => !visible)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                            {showPassword ? 'Hide' : 'Show'}
+                        </button>
+                    </span>
+                </label>
+                <LoadingButton className="button button--primary button--full" type="submit" loading={loading}>
+                    Sign in to candidate portal
+                </LoadingButton>
             </form>
-            {message && <p>{message}</p>}
-            <p>Admin? <a href="/admin-login">Admin Login</a></p>
-        </div>
+            <Link className="subtle-link auth-back-link" to="/">← Back to ExamGuard</Link>
+        </AuthLayout>
     );
 }
-
-const styles = {
-    container: { maxWidth: '400px', margin: '80px auto', padding: '30px', border: '1px solid #ccc', borderRadius: '10px' },
-    form: { display: 'flex', flexDirection: 'column', gap: '15px' },
-    input: { padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ddd' },
-    button: { padding: '12px', backgroundColor: '#4f46e5', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '16px' }
-};

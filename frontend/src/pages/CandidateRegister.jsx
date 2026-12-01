@@ -1,81 +1,227 @@
 import { useState } from 'react';
-import API from '../api/axios';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
+import { captureRegistrationPhoto, registerCandidate } from '../api/examGuardApi';
+import Alert from '../components/Alert';
+import AuthLayout from '../components/AuthLayout';
+import LoadingButton from '../components/LoadingButton';
+import { getApiErrorMessage } from '../utils/apiError';
 
 export default function CandidateRegister() {
-    const [form, setForm] = useState({ name: '', email: '', password: '' });
-    const [message, setMessage] = useState('');
+    const [form, setForm] = useState({ name: '', email: '', password: '', confirmPassword: '' });
+    const [error, setError] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [stage, setStage] = useState('register');
+    const [candidateId, setCandidateId] = useState(null);
+    const [photoError, setPhotoError] = useState('');
+    const [photoCaptured, setPhotoCaptured] = useState(false);
+    const [showPassword, setShowPassword] = useState(false);
+    const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+    const { login } = useAuth();
     const navigate = useNavigate();
 
-    const handleChange = (e) => {
-        setForm({ ...form, [e.target.name]: e.target.value });
-    };
+    async function handleSubmit(event) {
+        event.preventDefault();
+        setError('');
 
-    const handleSubmit = async (e) => {
-        e.preventDefault();
-
-        let candidateId;
-
-        try {
-            const res = await API.post('/candidates/register', form);
-            candidateId = res.data.candidate_id;
-        } catch (err) {
-            setMessage(`❌ ${err.response?.data?.detail || 'Registration failed'}`);
+        if (form.password !== form.confirmPassword) {
+            setError('The passwords do not match.');
+            return;
+        }
+        if (form.password.length < 8 || form.password.length > 128) {
+            setError('Use a password between 8 and 128 characters.');
             return;
         }
 
-        setMessage(`Candidate created (ID ${candidateId}). Check the camera window...`);
-
+        setLoading(true);
         try {
-            await API.post(`/candidates/${candidateId}/capture-photo`);
-            setMessage('✅ Registration and photo capture complete. Redirecting...');
-            setTimeout(() => navigate('/login'), 1500);
-        } catch (err) {
-            setMessage(
-                `⚠️ Account created (ID ${candidateId}), but photo capture failed: ${err.response?.data?.detail || 'Check that the camera is available.'
-                }`
-            );
+            const { data } = await registerCandidate({
+                name: form.name.trim(),
+                email: form.email.trim(),
+                password: form.password,
+            });
+            if (!data.access_token) {
+                throw new Error(
+                    'Registration succeeded, but this API did not return the milestone-2 access token. Sign-in is not available from this response.',
+                );
+            }
+            setCandidateId(data.candidate_id);
+            login(data.access_token, 'candidate');
+            setStage('photo');
+        } catch (requestError) {
+            setError(getApiErrorMessage(requestError, 'Unable to create your account.'));
+        } finally {
+            setLoading(false);
         }
-    };
+    }
+
+    async function handlePhotoCapture() {
+        setPhotoError('');
+        setLoading(true);
+        try {
+            await captureRegistrationPhoto(candidateId);
+            setPhotoCaptured(true);
+        } catch (requestError) {
+            setPhotoError(
+                `${getApiErrorMessage(requestError, 'Photo capture failed.')} Your account was created; you can retry or continue without a registration photo.`,
+            );
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    if (stage === 'photo') {
+        return (
+            <AuthLayout
+                variant="registration"
+                steps={['Create your account', 'Capture registration photo', 'Open your dashboard']}
+                eyebrow="ACCOUNT CREATED"
+                title="Registration photo"
+                description="A registration photo is optional. Retry capture or continue to your dashboard."
+                footer={<>Already registered? <Link to="/login">Sign in</Link></>}
+            >
+                <div className="photo-capture-card">
+                    <div className="photo-capture-card__icon" aria-hidden="true">
+                        <svg viewBox="0 0 48 48" fill="none">
+                            <path d="M8 15h7l3-4h12l3 4h7v22H8V15Z" />
+                            <circle cx="24" cy="25" r="7" />
+                        </svg>
+                    </div>
+                    <h3>{photoCaptured ? 'Registration photo saved' : 'Capture registration photo'}</h3>
+                    <p>
+                        The camera opens on the computer running the backend. Follow its prompt to
+                        capture the photo. This page cannot show a live preview or saved photo, or retake it.
+                    </p>
+                    <Alert tone="info" role="status">
+                        Candidate ID {candidateId}. Keep the backend camera window open and use its capture key.
+                    </Alert>
+                    {photoError && <Alert>{photoError}</Alert>}
+                    {!photoCaptured && (
+                        <LoadingButton
+                            type="button"
+                            className="button button--secondary button--full"
+                            onClick={handlePhotoCapture}
+                            loading={loading}
+                        >
+                            Open registration camera
+                        </LoadingButton>
+                    )}
+                    {photoCaptured && (
+                        <Alert tone="success" role="status">Registration photo saved.</Alert>
+                    )}
+                    <button
+                        type="button"
+                        className="button button--primary button--full"
+                        onClick={() => navigate('/candidate', { replace: true })}
+                        disabled={loading}
+                    >
+                        Continue to candidate dashboard
+                    </button>
+                    {!photoCaptured && !photoError && (
+                        <button
+                            type="button"
+                            className="button button--text button--full"
+                            onClick={() => navigate('/candidate', { replace: true })}
+                            disabled={loading}
+                        >
+                            Continue without photo
+                        </button>
+                    )}
+                </div>
+            </AuthLayout>
+        );
+    }
 
     return (
-        <div style={styles.container}>
-            <h2>Candidate Registration</h2>
-            <form onSubmit={handleSubmit} style={styles.form}>
-                <input
-                    name="name"
-                    placeholder="Full Name"
-                    onChange={handleChange}
-                    style={styles.input}
-                    required
-                />
-                <input
-                    name="email"
-                    type="email"
-                    placeholder="Email"
-                    onChange={handleChange}
-                    style={styles.input}
-                    required
-                />
-                <input
-                    name="password"
-                    type="password"
-                    placeholder="Password (min 8 chars)"
-                    onChange={handleChange}
-                    style={styles.input}
-                    required
-                />
-                <button type="submit" style={styles.button}>Register</button>
+        <AuthLayout
+            variant="registration"
+            steps={['Enter your details', 'Choose a password', 'Continue to the dashboard']}
+            eyebrow="CANDIDATE REGISTRATION"
+            title="Create your account"
+            description="Enter your details to create a candidate account."
+            footer={<>Already registered? <Link to="/login">Sign in to your account</Link></>}
+        >
+            {error && <Alert>{error}</Alert>}
+            <form className="form-stack" onSubmit={handleSubmit}>
+                <label className="form-field">
+                    <span>Full name</span>
+                    <input
+                        name="name"
+                        autoComplete="name"
+                        placeholder="Your full name"
+                        value={form.name}
+                        onChange={(event) => setForm({ ...form, name: event.target.value })}
+                        minLength={2}
+                        maxLength={100}
+                        required
+                    />
+                </label>
+                <label className="form-field">
+                    <span>Email address</span>
+                    <input
+                        name="email"
+                        type="email"
+                        autoComplete="email"
+                        placeholder="you@example.com"
+                        value={form.email}
+                        onChange={(event) => setForm({ ...form, email: event.target.value })}
+                        maxLength={150}
+                        required
+                    />
+                </label>
+                <label className="form-field">
+                    <span>Password <small>8–128 characters</small></span>
+                    <span className="input-with-action">
+                        <input
+                            name="password"
+                            type={showPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            placeholder="Create a password"
+                            value={form.password}
+                            onChange={(event) => setForm({ ...form, password: event.target.value })}
+                            minLength={8}
+                            maxLength={128}
+                            required
+                        />
+                        <button
+                            type="button"
+                            className="input-action"
+                            onClick={() => setShowPassword((visible) => !visible)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                            {showPassword ? 'Hide' : 'Show'}
+                        </button>
+                    </span>
+                </label>
+                <label className="form-field">
+                    <span>Confirm password</span>
+                    <span className="input-with-action">
+                        <input
+                            name="confirmPassword"
+                            type={showConfirmPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            placeholder="Enter your password again"
+                            value={form.confirmPassword}
+                            onChange={(event) => setForm({ ...form, confirmPassword: event.target.value })}
+                            required
+                        />
+                        <button
+                            type="button"
+                            className="input-action"
+                            onClick={() => setShowConfirmPassword((visible) => !visible)}
+                            aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
+                        >
+                            {showConfirmPassword ? 'Hide' : 'Show'}
+                        </button>
+                    </span>
+                </label>
+                <LoadingButton className="button button--primary button--full" type="submit" loading={loading}>
+                    Create candidate account
+                </LoadingButton>
+                <p className="form-note">
+                    Phone numbers are not supported by the current API.
+                </p>
             </form>
-            {message && <p>{message}</p>}
-            <p>Already registered? <a href="/login">Login here</a></p>
-        </div>
+        </AuthLayout>
     );
 }
-
-const styles = {
-    container: { maxWidth: '400px', margin: '80px auto', padding: '30px', border: '1px solid #ccc', borderRadius: '10px' },
-    form: { display: 'flex', flexDirection: 'column', gap: '15px' },
-    input: { padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ddd' },
-    button: { padding: '12px', backgroundColor: '#4f46e5', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '16px' }
-};
