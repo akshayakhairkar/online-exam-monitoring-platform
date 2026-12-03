@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_admin_id, get_current_candidate_id
@@ -10,10 +11,12 @@ from app.models.exam_session import ExamSession
 from app.models.monitoring_event import MonitoringEvent
 from app.schemas.monitoring_event import (
     MonitoringEventCreate,
+    MonitoringEventRecordedResponse,
     MonitoringEventResponse,
     SessionMonitoringReport,
 )
 from app.services.integrity_analysis import (
+    DISQUALIFICATION_THRESHOLD,
     EVENT_COOLDOWN_SECONDS,
     EVENT_PENALTIES,
     calculate_integrity_score,
@@ -24,7 +27,7 @@ router = APIRouter(prefix="/sessions", tags=["Monitoring Events"])
 
 @router.post(
     "/{session_id}/events",
-    response_model=MonitoringEventResponse,
+    response_model=MonitoringEventRecordedResponse,
     status_code=status.HTTP_201_CREATED,
 )
 def record_event(
@@ -78,9 +81,32 @@ def record_event(
         event_type=payload.event_type,
     )
     db.add(event)
+    db.flush()
+
+    event_counts = {
+        event_type: count
+        for event_type, count in (
+            db.query(MonitoringEvent.event_type, func.count(MonitoringEvent.id))
+            .filter(MonitoringEvent.session_id == session_id)
+            .group_by(MonitoringEvent.event_type)
+            .all()
+        )
+    }
+    integrity_score, _ = calculate_integrity_score(event_counts)
+    if integrity_score <= DISQUALIFICATION_THRESHOLD:
+        session.status = "DISQUALIFIED"
+        session.end_time = datetime.now(timezone.utc)
+
     db.commit()
     db.refresh(event)
-    return event
+    return {
+        "id": event.id,
+        "session_id": event.session_id,
+        "event_type": event.event_type,
+        "occurred_at": event.occurred_at,
+        "session_status": session.status,
+        "integrity_score": integrity_score,
+    }
 
 
 @router.get(

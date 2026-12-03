@@ -110,6 +110,11 @@ def submit_session(
 
     if session.status == "SUBMITTED":
         raise HTTPException(status_code=400, detail="Session is already submitted.")
+    if session.status == "DISQUALIFIED":
+        raise HTTPException(
+            status_code=400,
+            detail="A disqualified session cannot be submitted.",
+        )
 
     session.status = "SUBMITTED"
     session.end_time = datetime.now(timezone.utc)

@@ -41,9 +41,18 @@ review the session status, event counts, integrity indicator, and complete
 event timeline. Reports can be downloaded as CSV or JSON. The endpoint requires
 an admin token.
 
-The initial indicator is a transparent review aid: it starts at 100 and
-subtracts 10 per `TAB_HIDDEN`, 5 per `WINDOW_BLUR`, and 15 per `FACE_MISSING`
-event, with a floor of 0. `CAMERA_UNAVAILABLE` is counted and displayed but
-does not lower the indicator because it may represent a technical problem.
-This score is not proof of misconduct and must not be used as an automatic
-disciplinary decision.
+The indicator starts at 100 and subtracts 10 per `TAB_HIDDEN`, 5 per
+`WINDOW_BLUR`, and 15 per `FACE_MISSING` event, with a floor of 0.
+`CAMERA_UNAVAILABLE` is counted and displayed but does not lower the indicator
+because it may represent a technical problem. When the score reaches 60 or
+below, the session is automatically marked `DISQUALIFIED` and ended. The
+threshold is defined by `DISQUALIFICATION_THRESHOLD` in
+`app/services/integrity_analysis.py`. The score is a rule-based indicator, not
+proof of misconduct.
+
+## AI fundamentals demo exam
+
+The candidate exam page includes a five-question multiple-choice demo about AI.
+Candidates can select one option per question and submit the exam to see their
+score and explanations. The demo questions and quiz score are held in the
+frontend; exam answers are not stored by the backend.

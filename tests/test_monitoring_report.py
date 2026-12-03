@@ -11,6 +11,7 @@ from app.models.candidate import Candidate
 from app.models.exam_session import ExamSession
 from app.models.monitoring_event import MonitoringEvent
 from app.core.security import get_current_admin_id
+from app.routes.exam_session import submit_session
 from app.routes.monitoring_event import get_session_report, record_event, router
 from app.schemas.monitoring_event import (
     MonitoringEventCreate,
@@ -107,7 +108,47 @@ class MonitoringReportTests(unittest.TestCase):
             self.db,
             1,
         )
-        self.assertEqual(different_event.event_type, "WINDOW_BLUR")
+        self.assertEqual(different_event["event_type"], "WINDOW_BLUR")
+
+    def test_score_at_threshold_disqualifies_and_cannot_be_submitted(self):
+        self.db.query(MonitoringEvent).delete()
+        self.db.add_all(
+            [
+                MonitoringEvent(
+                    session_id=self.session_id,
+                    event_type="FACE_MISSING",
+                ),
+                MonitoringEvent(
+                    session_id=self.session_id,
+                    event_type="FACE_MISSING",
+                ),
+                MonitoringEvent(
+                    session_id=self.session_id,
+                    event_type="TAB_HIDDEN",
+                ),
+            ]
+        )
+        self.db.commit()
+
+        result = record_event(
+            self.session_id,
+            MonitoringEventCreate(event_type="CAMERA_UNAVAILABLE"),
+            self.db,
+            1,
+        )
+
+        self.assertEqual(result["integrity_score"], 60)
+        self.assertEqual(result["session_status"], "DISQUALIFIED")
+        report = get_session_report(self.session_id, self.db)
+        self.assertEqual(report["session_status"], "DISQUALIFIED")
+        self.assertEqual(report["integrity_score"], 60)
+
+        session = self.db.get(ExamSession, self.session_id)
+        self.assertIsNotNone(session.end_time)
+        with self.assertRaises(HTTPException) as error:
+            submit_session(self.session_id, self.db, 1)
+
+        self.assertEqual(error.exception.status_code, 400)
 
 
 if __name__ == "__main__":

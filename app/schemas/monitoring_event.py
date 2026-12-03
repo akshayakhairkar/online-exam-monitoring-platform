@@ -23,6 +23,11 @@ class MonitoringEventResponse(BaseModel):
         from_attributes = True
 
 
+class MonitoringEventRecordedResponse(MonitoringEventResponse):
+    session_status: str
+    integrity_score: int
+
+
 class SessionMonitoringReport(BaseModel):
     session_id: int
     session_status: str

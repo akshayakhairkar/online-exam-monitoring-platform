@@ -70,7 +70,7 @@ export default function AdminDashboard() {
             ['Session ID', report.session_id],
             ['Session status', report.session_status],
             ['Started at (IST)', formatDateTime(report.start_time) || ''],
-            ['Submitted at (IST)', formatDateTime(report.end_time) || ''],
+            ['Ended at (IST)', formatDateTime(report.end_time) || ''],
             ['Total events', report.total_events],
             ['Integrity indicator', report.integrity_score],
             [],
@@ -149,7 +149,7 @@ export default function AdminDashboard() {
                                     : 'Not started'}
                             </p>
                             <p>
-                                Submitted: {report.end_time
+                                Ended: {report.end_time
                                     ? formatDateTime(report.end_time)
                                     : 'Not submitted'}
                             </p>
@@ -174,7 +174,8 @@ export default function AdminDashboard() {
 
                     <h3>Integrity indicator: {report.integrity_score}/100</h3>
                     <p style={styles.notice}>
-                        This is a rule-based review aid, not proof of misconduct.
+                        A score of 60 or lower automatically disqualifies and ends the session.
+                        This rule-based indicator is not proof of misconduct.
                         Camera-unavailable events are reported but do not reduce the score.
                     </p>
 

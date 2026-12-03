@@ -8,6 +8,7 @@ EVENT_PENALTIES = {
     "CAMERA_UNAVAILABLE": 0,
 }
 EVENT_COOLDOWN_SECONDS = 5
+DISQUALIFICATION_THRESHOLD = 60
 
 
 def calculate_integrity_score(event_counts: Mapping[str, int]) -> tuple[int, dict[str, int]]:

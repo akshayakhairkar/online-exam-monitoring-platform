@@ -6,7 +6,7 @@ const VISION_WASM_PATH =
     'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
 const FACE_MISSING_AFTER_MS = 8000;
 
-export default function FacePresenceMonitor({ sessionId }) {
+export default function FacePresenceMonitor({ sessionId, onDisqualified }) {
     const videoRef = useRef(null);
     const cameraUnavailableReportedRef = useRef(false);
     const [cameraStatus, setCameraStatus] = useState('Starting camera...');
@@ -24,9 +24,12 @@ export default function FacePresenceMonitor({ sessionId }) {
 
         const reportEvent = async (eventType) => {
             try {
-                await API.post(`/sessions/${sessionId}/events`, {
+                const response = await API.post(`/sessions/${sessionId}/events`, {
                     event_type: eventType,
                 });
+                if (response.data.session_status === 'DISQUALIFIED') {
+                    onDisqualified(response.data.integrity_score);
+                }
                 return true;
             } catch (error) {
                 if (active) {
@@ -184,7 +187,7 @@ export default function FacePresenceMonitor({ sessionId }) {
             stopStream();
             detector?.close();
         };
-    }, [sessionId, retryAttempt]);
+    }, [sessionId, retryAttempt, onDisqualified]);
 
     const retryCamera = () => {
         setCameraStatus('Starting camera...');
