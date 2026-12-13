@@ -45,7 +45,12 @@ export default function CandidateLogin() {
             eyebrow="CANDIDATE ACCESS"
             title="Welcome back"
             description="Sign in to start a session or return to one you started in this browser."
-            footer={<>New to ExamGuard? <Link to="/register">Create a candidate account</Link></>}
+            footer={(
+                <>
+                    <span>New to ExamGuard? <Link to="/register">Create a candidate account</Link></span>
+                    <span>Administrator? <Link to="/admin-login">Sign in to the admin portal</Link></span>
+                </>
+            )}
         >
             {location.state?.expired && (
                 <Alert tone="warning" role="status">Your sign-in has expired. Please sign in again.</Alert>

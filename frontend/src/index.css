@@ -13,28 +13,28 @@
   --pale-mint: #eaf5f1;
   --soft-blue: #e7f0fa;
   --soft-lavender: #f0ecfa;
-  --main-background: #f1f5f2;
-  --card-background: #ffffff;
+  --main-background: #f2f6f3;
+  --card-background: #fbfdfb;
   --main-text: #263b39;
   --heading-text: #1d3330;
-  --body-text: #435752;
-  --secondary-text: #526561;
-  --muted-text: #71827d;
-  --border: #dce7e2;
+  --body-text: #40564f;
+  --secondary-text: #4f625c;
+  --muted-text: #5d706a;
+  --border: #d3dfd9;
   --success: #16865f;
   --warning: #c47a16;
   --danger: #d64545;
   --information: #3478b8;
-  --surface-raised: #ffffff;
-  --surface-subtle: #f7faf9;
-  --surface-muted: #f1f7f4;
-  --input-background: #f7faf9;
-  --input-border: #b9cbc4;
-  --input-placeholder: #526561;
+  --surface-raised: #f8fbf9;
+  --surface-subtle: #f5f8f6;
+  --surface-muted: #eaf2ee;
+  --input-background: #f8faf8;
+  --input-border: #788f85;
+  --input-placeholder: #52645f;
   --link-color: #126c63;
   --link-hover: #103c3a;
-  --disabled-text: #526561;
-  --disabled-background: #e5ece8;
+  --disabled-text: #52645f;
+  --disabled-background: #e4ece7;
   --primary-button-text: #ffffff;
   --danger-button-background: #d64545;
   --brand-panel-text: #ffffff;
@@ -45,7 +45,7 @@
   --error-text: #982f2f;
   --error-background: #fceceb;
   --error-border: #f0c9c7;
-  --danger-focus-ring: rgba(214, 69, 69, 0.16);
+  --danger-focus-ring: #b93636;
   --warning-text: #784b0c;
   --warning-background: #fbf1df;
   --warning-border: #ecd39e;
@@ -66,6 +66,9 @@
   --status-submitted-text: #345d87;
   --status-submitted-background: #e7f0fa;
   --status-submitted-border: #c7d9ec;
+  --status-disqualified-text: #8d2929;
+  --status-disqualified-background: #fceceb;
+  --status-disqualified-border: #efc3c0;
   --status-neutral-text: #526561;
   --status-neutral-background: #e8eeeb;
   --status-neutral-border: #cbd8d2;
@@ -77,7 +80,7 @@
   --session-banner-border: #103c3a;
   --auth-card-shadow: 0 16px 38px rgba(23, 78, 73, 0.09);
   --progress-track: #e6efec;
-  --focus-ring: rgba(25, 122, 112, 0.28);
+  --focus-ring: #147a70;
   --ink: var(--main-text);
   --ink-soft: var(--body-text);
   --muted: var(--muted-text);
@@ -86,7 +89,7 @@
   --canvas: var(--main-background);
   --canvas-deep: var(--light-mint);
   --line: var(--border);
-  --line-strong: #c4d5ce;
+  --line-strong: #9aada4;
   --teal: var(--primary-teal);
   --teal-dark: var(--dark-teal);
   --teal-pale: var(--pale-mint);
@@ -145,7 +148,9 @@ a {
 
 button:focus-visible,
 a:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
   outline: 3px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -207,27 +212,27 @@ p {
     --pale-mint: #1b312d;
     --soft-blue: #20374a;
     --soft-lavender: #342d45;
-    --main-background: #111b19;
-    --card-background: #192522;
+    --main-background: #121c1a;
+    --card-background: #1a2824;
     --main-text: #e2ece9;
     --heading-text: #f0f6f3;
-    --body-text: #c1d0ca;
-    --secondary-text: #a8bbb4;
-    --muted-text: #91a69f;
-    --border: #30443e;
+    --body-text: #c2d0cb;
+    --secondary-text: #adbfba;
+    --muted-text: #a8bbb4;
+    --border: #374c44;
     --success: #60c999;
     --warning: #e5ae5d;
     --danger: #f07d7d;
     --information: #82b8e9;
-    --surface-raised: #1d2b28;
-    --surface-subtle: #1b2926;
-    --surface-muted: #20322e;
-    --input-background: #15211e;
-    --input-border: #48635a;
-    --input-placeholder: #a8bbb4;
+    --surface-raised: #20302b;
+    --surface-subtle: #1d2b27;
+    --surface-muted: #253731;
+    --input-background: #15231f;
+    --input-border: #627a70;
+    --input-placeholder: #b1c2bd;
     --link-color: #8bd6c7;
     --link-hover: #b2e8dd;
-    --disabled-text: #a8bbb4;
+    --disabled-text: #afc0bb;
     --disabled-background: #2b3c37;
     --primary-button-text: #ffffff;
     --danger-button-background: #9d4141;
@@ -239,7 +244,7 @@ p {
     --error-text: #ffc2bd;
     --error-background: #352321;
     --error-border: #70413f;
-    --danger-focus-ring: rgba(240, 125, 125, 0.24);
+    --danger-focus-ring: #f07d7d;
     --warning-text: #f3d49e;
     --warning-background: #342b1e;
     --warning-border: #70552f;
@@ -260,6 +265,9 @@ p {
     --status-submitted-text: #c2dcf6;
     --status-submitted-background: #202f3b;
     --status-submitted-border: #395c78;
+    --status-disqualified-text: #ffc2bd;
+    --status-disqualified-background: #352321;
+    --status-disqualified-border: #70413f;
     --status-neutral-text: #c1d0ca;
     --status-neutral-background: #263832;
     --status-neutral-border: #48635a;
@@ -271,8 +279,8 @@ p {
     --session-banner-border: #315d54;
     --auth-card-shadow: 0 18px 42px rgba(0, 0, 0, 0.24);
     --progress-track: #30443e;
-    --focus-ring: rgba(101, 189, 176, 0.38);
-    --line-strong: #48635a;
+    --focus-ring: #72cdbd;
+    --line-strong: #526b61;
     --amber-pale: #392e1e;
     --red-pale: #3b2525;
     --green-pale: #20382f;

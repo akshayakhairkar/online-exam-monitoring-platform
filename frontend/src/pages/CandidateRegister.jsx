@@ -62,8 +62,12 @@ export default function CandidateRegister() {
             await captureRegistrationPhoto(candidateId);
             setPhotoCaptured(true);
         } catch (requestError) {
+            const apiMessage = getApiErrorMessage(requestError, 'The camera could not capture a registration photo.');
+            const retryGuidance = requestError.response
+                ? 'Check camera permission and availability on the computer running the backend, then retry.'
+                : 'Check that the backend is running and reachable, then retry.';
             setPhotoError(
-                `${getApiErrorMessage(requestError, 'Photo capture failed.')} Your account was created; you can retry or continue without a registration photo.`,
+                `${apiMessage} ${retryGuidance} Your account has been created; capture must succeed before you can continue.`,
             );
         } finally {
             setLoading(false);
@@ -77,7 +81,7 @@ export default function CandidateRegister() {
                 steps={['Create your account', 'Capture registration photo', 'Open your dashboard']}
                 eyebrow="ACCOUNT CREATED"
                 title="Registration photo"
-                description="A registration photo is optional. Retry capture or continue to your dashboard."
+                description="Capture a registration photo to continue to your dashboard."
                 footer={<>Already registered? <Link to="/login">Sign in</Link></>}
             >
                 <div className="photo-capture-card">
@@ -90,10 +94,10 @@ export default function CandidateRegister() {
                     <h3>{photoCaptured ? 'Registration photo saved' : 'Capture registration photo'}</h3>
                     <p>
                         The camera opens on the computer running the backend. Follow its prompt to
-                        capture the photo. This page cannot show a live preview or saved photo, or retake it.
+                        capture the photo. Camera permission is managed on that computer.
                     </p>
                     <Alert tone="info" role="status">
-                        Candidate ID {candidateId}. Keep the backend camera window open and use its capture key.
+                        Candidate ID {candidateId}. Keep the camera window open and follow its capture prompt.
                     </Alert>
                     {photoError && <Alert>{photoError}</Alert>}
                     {!photoCaptured && (
@@ -103,28 +107,25 @@ export default function CandidateRegister() {
                             onClick={handlePhotoCapture}
                             loading={loading}
                         >
-                            Open registration camera
+                            {photoError ? 'Retry camera capture' : 'Open registration camera'}
                         </LoadingButton>
                     )}
                     {photoCaptured && (
-                        <Alert tone="success" role="status">Registration photo saved.</Alert>
+                        <>
+                            <Alert tone="success" role="status">Registration photo saved.</Alert>
+                            <p className="photo-capture-note">
+                                The backend confirmed the capture. A photo preview and retake option are not available here.
+                            </p>
+                        </>
                     )}
-                    <button
-                        type="button"
-                        className="button button--primary button--full"
-                        onClick={() => navigate('/candidate', { replace: true })}
-                        disabled={loading}
-                    >
-                        Continue to candidate dashboard
-                    </button>
-                    {!photoCaptured && !photoError && (
+                    {photoCaptured && (
                         <button
                             type="button"
-                            className="button button--text button--full"
+                            className="button button--primary button--full"
                             onClick={() => navigate('/candidate', { replace: true })}
                             disabled={loading}
                         >
-                            Continue without photo
+                            Continue to candidate dashboard
                         </button>
                     )}
                 </div>

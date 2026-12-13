@@ -10,8 +10,15 @@ import formatDateTime from '../utils/formatDateTime';
 const EVENT_LABELS = {
     TAB_HIDDEN: 'Exam tab hidden',
     WINDOW_BLUR: 'Exam window lost focus',
-    FACE_MISSING: 'Face not detected',
+    FACE_MISSING: 'Face missing',
     CAMERA_UNAVAILABLE: 'Camera unavailable',
+};
+
+const EVENT_EXPLANATIONS = {
+    FACE_MISSING: 'No face was detected in the camera view for at least eight seconds.',
+    CAMERA_UNAVAILABLE: 'The camera could not be accessed or disconnected during the session.',
+    TAB_HIDDEN: 'The browser reported that the exam tab became hidden, such as after switching tabs.',
+    WINDOW_BLUR: 'The exam window lost focus, such as when another window was selected.',
 };
 
 function downloadFile(content, filename, contentType) {
@@ -64,7 +71,7 @@ export default function AdminDashboard() {
             ['Session ID', report.session_id],
             ['Session status', report.session_status],
             ['Started at', formatDateTime(report.start_time)],
-            ['Submitted at', formatDateTime(report.end_time)],
+            ['Ended at', formatDateTime(report.end_time)],
             ['Total events', report.total_events],
             ['Integrity indicator', report.integrity_score],
             [],
@@ -154,9 +161,9 @@ export default function AdminDashboard() {
                     <section className="surface-card report-overview">
                         <div className="report-overview__heading">
                             <div>
-                                <span className="eyebrow">SESSION REPORT</span>
+                                <span className="eyebrow">SESSION OVERVIEW</span>
                                 <h2>Session #{report.session_id}</h2>
-                                <p>Check the session status and recorded monitoring events below.</p>
+                                <p>Session details returned by the API.</p>
                             </div>
                             <div className="report-overview__actions">
                                 <StatusBadge status={report.session_status} />
@@ -171,46 +178,110 @@ export default function AdminDashboard() {
                             </div>
                         </div>
                         <div className="report-meta-grid">
+                            <div>
+                                <span>Candidate ID</span>
+                                <strong>
+                                    {report.candidate_id !== null && report.candidate_id !== undefined
+                                        ? report.candidate_id
+                                        : 'Not available'}
+                                </strong>
+                            </div>
                             <div><span>Started</span><strong>{formatDateTime(report.start_time)}</strong></div>
-                            <div><span>Submitted</span><strong>{formatDateTime(report.end_time)}</strong></div>
-                            <div><span>Total events</span><strong>{report.total_events}</strong></div>
+                            <div>
+                                <span>{report.session_status === 'SUBMITTED' ? 'Submission time' : 'Ended at'}</span>
+                                <strong>{formatDateTime(report.end_time)}</strong>
+                            </div>
                         </div>
                     </section>
 
-                    <section className="report-score-grid">
-                        <article className="surface-card score-card">
-                            <div className="card-heading">
-                                <div><span className="eyebrow">SCORE FROM RECORDED EVENTS</span><h2>Integrity score</h2></div>
-                                <span className="score-value">{report.integrity_score}<small>/100</small></span>
+                    <section className="report-integrity-section" aria-labelledby="report-integrity-heading">
+                        <div className="report-section-heading">
+                            <div>
+                                <span className="eyebrow">INTEGRITY OVERVIEW</span>
+                                <h2 id="report-integrity-heading">Integrity indicator and event count</h2>
                             </div>
-                            <div
-                                className="score-meter"
-                                role="meter"
-                                aria-label="Integrity score"
-                                aria-valuemin="0"
-                                aria-valuemax="100"
-                                aria-valuenow={report.integrity_score}
-                            >
-                                <span style={{ width: `${report.integrity_score}%` }} />
+                        </div>
+                        <div className="report-score-grid">
+                            <article className="surface-card score-card">
+                                <div className="card-heading">
+                                    <div><span className="eyebrow">SCORE FROM RECORDED EVENTS</span><h2>Integrity indicator</h2></div>
+                                    <span className="score-value">{report.integrity_score}<small>/100</small></span>
+                                </div>
+                                <div
+                                    className="score-meter"
+                                    role="meter"
+                                    aria-label="Integrity indicator"
+                                    aria-valuemin="0"
+                                    aria-valuemax="100"
+                                    aria-valuenow={report.integrity_score}
+                                >
+                                    <span style={{ width: `${report.integrity_score}%` }} />
+                                </div>
+                                <p className="score-note">
+                                    This indicator supports human review and is not proof of misconduct.
+                                    A score of 60 or lower automatically ends the session.
+                                </p>
+                            </article>
+                            <article className="surface-card score-card score-card--events">
+                                <span className="eyebrow">TOTAL EVENTS</span>
+                                <strong className="report-total-event-count">{report.total_events}</strong>
+                                <p className="report-total-event-note">
+                                    {report.total_events === 1 ? 'monitoring event recorded' : 'monitoring events recorded'}
+                                    for this session.
+                                </p>
+                            </article>
+                        </div>
+                    </section>
+
+                    <section className="surface-card report-event-breakdown" aria-labelledby="event-breakdown-heading">
+                        <div className="report-section-heading">
+                            <div>
+                                <span className="eyebrow">RECORDED BY TYPE</span>
+                                <h2 id="event-breakdown-heading">Event breakdown</h2>
                             </div>
-                            <p className="score-note">
-                                This score is a review aid, not proof of misconduct or an automatic decision.
-                            </p>
-                        </article>
-                        <article className="surface-card score-card score-card--events">
-                            <span className="eyebrow">EVENT SUMMARY</span>
-                            <h2>{report.total_events} recorded {report.total_events === 1 ? 'event' : 'events'}</h2>
-                            <div className="event-summary">
+                        </div>
+                        {Object.entries(report.event_counts).length ? (
+                            <div className="report-event-breakdown__list">
                                 {Object.entries(report.event_counts).map(([eventType, count]) => (
-                                    <div className="event-summary__row" key={eventType}>
-                                        <span className="event-summary__marker" />
-                                        <span>{EVENT_LABELS[eventType] || eventType}</span>
-                                        <strong>{count}</strong>
-                                        <small>−{report.score_penalties[eventType] ?? 0}</small>
+                                    <div className="report-event-breakdown__row" key={eventType}>
+                                        <div className="report-event-breakdown__type">
+                                            <strong>{EVENT_LABELS[eventType] || eventType}</strong>
+                                            <code>{eventType}</code>
+                                        </div>
+                                        <div className="report-event-breakdown__count">
+                                            <strong>{count}</strong>
+                                            <span>{count === 1 ? 'event' : 'events'}</span>
+                                        </div>
+                                        <div className="report-event-breakdown__penalty">
+                                            <span>Score penalty</span>
+                                            <strong>{report.score_penalties[eventType] ?? 0}</strong>
+                                        </div>
                                     </div>
                                 ))}
                             </div>
-                        </article>
+                        ) : (
+                            <div className="no-events">No monitoring events have been recorded for this session.</div>
+                        )}
+                    </section>
+
+                    <section className="surface-card report-review-card" aria-labelledby="report-review-heading">
+                        <div className="report-section-heading">
+                            <div>
+                                <span className="eyebrow">REVIEW INFORMATION</span>
+                                <h2 id="report-review-heading">What each event means</h2>
+                            </div>
+                        </div>
+                        <dl className="report-event-definitions">
+                            {Object.entries(EVENT_EXPLANATIONS).map(([eventType, explanation]) => (
+                                <div key={eventType}>
+                                    <dt>{EVENT_LABELS[eventType]}</dt>
+                                    <dd>{explanation}</dd>
+                                </div>
+                            ))}
+                        </dl>
+                        <p className="report-review-note">
+                            Event records and the integrity indicator support human review. They are not proof of misconduct.
+                        </p>
                     </section>
 
                     <section className="surface-card event-timeline-card">

@@ -1,5 +1,6 @@
 import BrandMark from './BrandMark';
 import ThemeToggle from './ThemeToggle';
+import { Link } from 'react-router-dom';
 
 const defaultSteps = [
     'Sign in to your account',
@@ -22,7 +23,9 @@ export default function AuthLayout({
     return (
         <main className={`auth-page auth-page--${variant}`}>
             <section className="auth-aside">
-                <BrandMark light />
+                <Link to="/" className="auth-brand-link" aria-label="ExamGuard home">
+                    <BrandMark light />
+                </Link>
                 <div className="auth-aside__content">
                     <span className="eyebrow eyebrow--light">
                         {isRegistration
@@ -58,7 +61,11 @@ export default function AuthLayout({
             </section>
             <section className="auth-main">
                 <ThemeToggle />
-                <header className="auth-mobile-brand"><BrandMark /></header>
+                <header className="auth-mobile-brand">
+                    <Link to="/" className="auth-brand-link" aria-label="ExamGuard home">
+                        <BrandMark />
+                    </Link>
+                </header>
                 <div className="auth-card">
                     <span className="eyebrow">{eyebrow}</span>
                     <h2>{title}</h2>

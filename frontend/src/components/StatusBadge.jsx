@@ -2,6 +2,7 @@ const STATUS_LABELS = {
     IN_PROGRESS: 'In progress',
     PAUSED: 'Paused',
     SUBMITTED: 'Submitted',
+    DISQUALIFIED: 'Disqualified',
     NOT_STARTED: 'Not started',
 };
 

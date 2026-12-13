@@ -1,15 +1,41 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 import { recordMonitoringEvent } from '../../api/examGuardApi';
 
 const VISION_WASM_PATH = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
 const FACE_MISSING_AFTER_MS = 8000;
 
-export default function FacePresenceMonitor({ sessionId }) {
+export default function FacePresenceMonitor({
+    sessionId,
+    onEventRecorded,
+    onReadinessChange,
+    onMonitoringWarningChange,
+}) {
     const videoRef = useRef(null);
     const [cameraStatus, setCameraStatus] = useState('Starting camera…');
     const [errorMessage, setErrorMessage] = useState('');
     const [retryAttempt, setRetryAttempt] = useState(0);
+    const [cameraReady, setCameraReady] = useState(false);
+    const [previewReady, setPreviewReady] = useState(false);
+    const [faceDetected, setFaceDetected] = useState(false);
+
+    useEffect(() => {
+        onReadinessChange?.({
+            cameraReady,
+            previewReady,
+            faceDetected,
+            cameraStatus,
+            errorMessage,
+        });
+    }, [cameraReady, cameraStatus, errorMessage, faceDetected, onReadinessChange, previewReady]);
+
+    const handlePreviewReady = useCallback(() => {
+        const video = videoRef.current;
+        if (video && video.readyState >= 2 && video.videoWidth > 0) {
+            setPreviewReady(true);
+            if (sessionId) onMonitoringWarningChange?.('CAMERA_UNAVAILABLE', false);
+        }
+    }, [onMonitoringWarningChange, sessionId]);
 
     useEffect(() => {
         let active = true;
@@ -22,8 +48,10 @@ export default function FacePresenceMonitor({ sessionId }) {
         let cameraUnavailableReported = false;
 
         async function reportEvent(eventType) {
+            if (!sessionId) return false;
             try {
-                await recordMonitoringEvent(sessionId, eventType);
+                const { data } = await recordMonitoringEvent(sessionId, eventType);
+                onEventRecorded?.(data);
                 return true;
             } catch (error) {
                 if (active) {
@@ -40,6 +68,10 @@ export default function FacePresenceMonitor({ sessionId }) {
         async function reportCameraUnavailable(message) {
             setCameraStatus('Camera unavailable');
             setErrorMessage(message);
+            setCameraReady(false);
+            setPreviewReady(false);
+            setFaceDetected(false);
+            if (sessionId) onMonitoringWarningChange?.('CAMERA_UNAVAILABLE', true);
             if (!cameraUnavailableReported) {
                 cameraUnavailableReported = true;
                 await reportEvent('CAMERA_UNAVAILABLE');
@@ -64,22 +96,27 @@ export default function FacePresenceMonitor({ sessionId }) {
                 if (result.detections.length > 0) {
                     missingSince = null;
                     faceMissingReported = false;
+                    if (sessionId) onMonitoringWarningChange?.('FACE_MISSING', false);
+                    setFaceDetected(true);
                     setCameraStatus('Face detected');
                     setErrorMessage('');
                     return;
                 }
 
+                setFaceDetected(false);
                 if (missingSince === null) missingSince = Date.now();
                 if (Date.now() - missingSince >= FACE_MISSING_AFTER_MS) {
                     setCameraStatus('No face detected');
                     if (!faceMissingReported) {
                         faceMissingReported = true;
+                        if (sessionId) onMonitoringWarningChange?.('FACE_MISSING', true);
                         void reportEvent('FACE_MISSING');
                     }
                 } else {
                     setCameraStatus('Checking for face…');
                 }
             } catch (error) {
+                setFaceDetected(false);
                 setCameraStatus('Face detection stopped');
                 setErrorMessage(error.message || 'Face detection failed.');
                 window.clearInterval(intervalId);
@@ -87,7 +124,12 @@ export default function FacePresenceMonitor({ sessionId }) {
         }
 
         function handleTrackEnded() {
-            if (active) void reportCameraUnavailable('The camera disconnected during the session.');
+            if (!active) return;
+            void reportCameraUnavailable(
+                sessionId
+                    ? 'The camera disconnected during the session.'
+                    : 'The camera disconnected. Reconnect it, then retry.',
+            );
         }
 
         async function startMonitoring() {
@@ -120,15 +162,18 @@ export default function FacePresenceMonitor({ sessionId }) {
                 return;
             }
 
+            setCameraReady(true);
             const video = videoRef.current;
             if (!video) {
                 stopStream();
+                setCameraReady(false);
                 return;
             }
             video.srcObject = stream;
 
             try {
                 await video.play();
+                if (video.readyState >= 2 && video.videoWidth > 0) handlePreviewReady();
                 const vision = await FilesetResolver.forVisionTasks(VISION_WASM_PATH);
                 detector = await FaceDetector.createFromOptions(vision, {
                     baseOptions: {
@@ -144,7 +189,9 @@ export default function FacePresenceMonitor({ sessionId }) {
                     setErrorMessage(
                         error.message || 'Could not initialize face detection. Check your internet connection and retry.',
                     );
+                    setFaceDetected(false);
                 }
+                setPreviewReady(false);
                 stopStream();
                 return;
             }
@@ -171,29 +218,52 @@ export default function FacePresenceMonitor({ sessionId }) {
             stopStream();
             detector?.close();
         };
-    }, [sessionId, retryAttempt]);
+    }, [handlePreviewReady, onEventRecorded, onMonitoringWarningChange, sessionId, retryAttempt]);
 
     function retryCamera() {
         setCameraStatus('Starting camera…');
         setErrorMessage('');
+        setCameraReady(false);
+        setPreviewReady(false);
+        setFaceDetected(false);
         setRetryAttempt((attempt) => attempt + 1);
     }
+
+    const statusDescription = {
+        'Starting camera…': 'Starting the camera and face checks.',
+        'Face monitoring active': 'Camera is active. Move into the view for a face check.',
+        'Face detected': 'A face is visible in the camera preview.',
+        'Checking for face…': 'Looking for a face. Center your face in the camera view.',
+        'No face detected': 'No face detected. Center your face in the camera view.',
+        'Camera unavailable': 'Camera unavailable. Check browser permission and camera connection.',
+        'Face detection unavailable': 'Face detection could not start. Check your connection and retry.',
+        'Face detection stopped': 'Face detection stopped. Retry the face checks.',
+    }[cameraStatus] || cameraStatus;
 
     return (
         <div className="face-monitor">
             <div className="face-monitor__video-wrap">
-                <video ref={videoRef} autoPlay muted playsInline aria-label="Local camera preview" />
+                <video
+                    ref={videoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    aria-label="Local camera preview"
+                    onLoadedData={handlePreviewReady}
+                    onPlaying={handlePreviewReady}
+                />
                 <span className={`face-monitor__badge${cameraStatus === 'Face detected' || cameraStatus === 'Face monitoring active' ? ' is-ready' : ''}`}>
                     <span />{cameraStatus}
                 </span>
             </div>
             <p className="face-monitor__status" aria-live="polite">
-                {cameraStatus === 'Face monitoring active' || cameraStatus === 'Face detected'
-                    ? 'Camera is active. Video is processed in your browser.'
-                    : cameraStatus}
+                {statusDescription}
             </p>
             {errorMessage && <p className="inline-error" role="alert">{errorMessage}</p>}
-            {(cameraStatus === 'Camera unavailable' || cameraStatus === 'Face detection unavailable') && (
+            {(cameraStatus === 'Camera unavailable'
+                || cameraStatus === 'Face detection unavailable'
+                || (!sessionId && cameraStatus === 'Face detection stopped')
+                || (!sessionId && cameraStatus !== 'Starting camera…' && !previewReady)) && (
                 <button className="button button--outline button--small" type="button" onClick={retryCamera}>
                     Retry camera
                 </button>

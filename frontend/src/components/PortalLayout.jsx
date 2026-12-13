@@ -3,10 +3,11 @@ import { useAuth } from '../auth/AuthContext';
 import BrandMark from './BrandMark';
 import ThemeToggle from './ThemeToggle';
 
-export default function PortalLayout({ area, title, description, children }) {
+export default function PortalLayout({ area, title, description, children, examMode = false }) {
     const { logout } = useAuth();
     const navigate = useNavigate();
     const isAdmin = area === 'admin';
+    const isExamMode = examMode && !isAdmin;
     const home = isAdmin ? '/admin' : '/candidate';
 
     function handleLogout() {
@@ -15,7 +16,7 @@ export default function PortalLayout({ area, title, description, children }) {
     }
 
     return (
-        <div className="portal">
+        <div className={`portal${isExamMode ? ' portal--exam' : ''}`}>
             <aside className="portal-sidebar">
                 <NavLink to={home} className="portal-sidebar__brand" aria-label="ExamGuard portal home">
                     <BrandMark />
@@ -55,7 +56,8 @@ export default function PortalLayout({ area, title, description, children }) {
                 <header className="portal-topbar">
                     <div className="portal-topbar__mobile-brand"><BrandMark /></div>
                     <div className="portal-topbar__breadcrumb">
-                        <span>ExamGuard</span><span aria-hidden="true">/</span><strong>{isAdmin ? 'Session reports' : 'Candidate dashboard'}</strong>
+                        <span>ExamGuard</span><span aria-hidden="true">/</span>
+                        <strong>{isAdmin ? 'Session reports' : isExamMode ? 'Active examination' : 'Candidate dashboard'}</strong>
                     </div>
                     <ThemeToggle />
                     <div className="portal-topbar__identity">
@@ -67,13 +69,15 @@ export default function PortalLayout({ area, title, description, children }) {
                     </button>
                 </header>
                 <main className="portal-content">
-                    <div className="portal-page-heading">
-                        <div>
-                            <span className="eyebrow">{isAdmin ? 'SESSION REPORTS' : 'CANDIDATE DASHBOARD'}</span>
-                            <h1>{title}</h1>
-                            {description && <p>{description}</p>}
+                    {!isExamMode && (
+                        <div className="portal-page-heading">
+                            <div>
+                                <span className="eyebrow">{isAdmin ? 'SESSION REPORTS' : 'CANDIDATE DASHBOARD'}</span>
+                                <h1>{title}</h1>
+                                {description && <p>{description}</p>}
+                            </div>
                         </div>
-                    </div>
+                    )}
                     {children}
                 </main>
                 <footer className="portal-footer">

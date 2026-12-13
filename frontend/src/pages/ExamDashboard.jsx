@@ -17,6 +17,8 @@ export default function ExamDashboard() {
     const [loadedSessionId, setLoadedSessionId] = useState('');
     const [error, setError] = useState('');
     const loading = Boolean(savedSessionId) && loadedSessionId !== savedSessionId;
+    const canContinueSession = session && ['IN_PROGRESS', 'PAUSED'].includes(session.status);
+    const canStartNewSession = session && ['SUBMITTED', 'DISQUALIFIED'].includes(session.status);
 
     useEffect(() => {
         if (!savedSessionId) return undefined;
@@ -48,15 +50,15 @@ export default function ExamDashboard() {
         <PortalLayout
             area="candidate"
             title="Candidate dashboard"
-            description="Start a monitored session or check one you started in this browser."
+            description="Check your current session or prepare to start a new one."
         >
             {error && <Alert>{error}</Alert>}
             <section className="welcome-strip">
                 <div className="welcome-strip__copy">
                     <span className="eyebrow">CANDIDATE DASHBOARD</span>
-                    <h2>Start a session or check your current session.</h2>
+                    <h2>Welcome to ExamGuard.</h2>
                     <p>
-                        Your account is linked to each session. The status shown here comes from the API.
+                        Review your current session or complete the preparation steps before starting.
                     </p>
                 </div>
                 <div className="welcome-strip__art" aria-hidden="true">
@@ -70,7 +72,13 @@ export default function ExamDashboard() {
                     <div className="card-heading">
                         <div>
                             <span className="eyebrow">SESSION STATUS</span>
-                            <h2>{session ? `Session #${session.id}` : 'No session started in this browser'}</h2>
+                            <h2>
+                                {session
+                                    ? `Session #${session.id}`
+                                    : savedSessionId
+                                        ? 'Saved session'
+                                        : 'No current session'}
+                            </h2>
                         </div>
                         {session && <StatusBadge status={session.status} />}
                     </div>
@@ -79,64 +87,96 @@ export default function ExamDashboard() {
                     ) : session ? (
                         <>
                             <div className="session-meta">
-                                <div><span>Started</span><strong>{formatDateTime(session.start_time)}</strong></div>
-                                <div><span>Candidate ID</span><strong>{session.candidate_id}</strong></div>
+                                <div>
+                                    <span>Started</span>
+                                    <strong>{formatDateTime(session.start_time)}</strong>
+                                </div>
+                                {session.candidate_id !== null && session.candidate_id !== undefined && (
+                                    <div>
+                                        <span>Candidate ID</span>
+                                        <strong>{session.candidate_id}</strong>
+                                    </div>
+                                )}
                             </div>
-                            <Link
-                                className="button button--primary"
-                                to={`/candidate/session/${session.id}`}
-                            >
-                                Open session <span aria-hidden="true">→</span>
-                            </Link>
+                            <div className="session-controls">
+                                {canContinueSession && (
+                                    <Link
+                                        className="button button--primary"
+                                        to={`/candidate/session/${session.id}`}
+                                    >
+                                        Continue Session <span aria-hidden="true">→</span>
+                                    </Link>
+                                )}
+                                {canStartNewSession && (
+                                    <Link className="button button--primary" to="/candidate/instructions">
+                                        Start New Session <span aria-hidden="true">→</span>
+                                    </Link>
+                                )}
+                                {!canContinueSession && !canStartNewSession && (
+                                    <p className="card-copy session-action-unavailable">
+                                        This session status cannot be continued from the dashboard.
+                                    </p>
+                                )}
+                            </div>
                         </>
+                    ) : savedSessionId ? (
+                        <p className="card-copy">
+                            The saved session could not be checked. Refresh the page before starting another session.
+                        </p>
                     ) : (
                         <>
                             <p className="card-copy">
-                                Start a monitored session. The API does not provide exam questions
-                                or a session history list.
+                                No session has been started in this browser. Review the preparation instructions
+                                before beginning.
                             </p>
                             <Link className="button button--primary" to="/candidate/instructions">
-                                Prepare a session <span aria-hidden="true">→</span>
+                                Start New Session <span aria-hidden="true">→</span>
                             </Link>
                         </>
                     )}
                 </section>
 
-                <section className="surface-card profile-unavailable-card">
+                <section className="surface-card candidate-guidelines-card">
                     <div className="card-heading">
                         <div>
-                            <span className="eyebrow">ACCOUNT</span>
-                            <h2>                            Candidate account</h2>
+                            <span className="eyebrow">CAMERA AND EXAM</span>
+                            <h2>Helpful guidelines</h2>
                         </div>
-                        <span className="card-icon" aria-hidden="true">ID</span>
+                        <span className="card-icon" aria-hidden="true">i</span>
                     </div>
-                    <p className="card-copy">
-                        The API does not provide candidate profile details or registration photos.
-                        Session actions are linked to your signed-in candidate account.
-                    </p>
-                    <div className="api-support-note">
-                        <span className="api-support-note__dot" />
-                        Signed-in candidate account
-                    </div>
+                    <ul className="dashboard-guideline-list">
+                        <li>
+                            <span aria-hidden="true">01</span>
+                            <p>Allow camera access and check the preview and face detection before starting.</p>
+                        </li>
+                        <li>
+                            <span aria-hidden="true">02</span>
+                            <p>Video is processed in your browser and is not sent to the API.</p>
+                        </li>
+                        <li>
+                            <span aria-hidden="true">03</span>
+                            <p>Keep the session page in view. Switching tabs may be recorded as a focus event.</p>
+                        </li>
+                    </ul>
                 </section>
             </div>
 
             <section className="surface-card checklist-card">
                 <div className="card-heading">
                     <div>
-                        <span className="eyebrow">BEFORE YOU BEGIN</span>
-                        <h2>Before you start</h2>
+                        <span className="eyebrow">PREPARATION</span>
+                        <h2>Preparation instructions</h2>
                     </div>
-                    <Link to="/candidate/instructions" className="subtle-link">View instructions →</Link>
+                    <Link to="/candidate/instructions" className="subtle-link">Review instructions →</Link>
                 </div>
                 <div className="checklist-grid">
-                    <div className="checklist-item"><span>01</span><p>Use a supported browser and allow camera access.</p></div>
-                    <div className="checklist-item"><span>02</span><p>Keep this tab open while your session is in progress.</p></div>
-                    <div className="checklist-item"><span>03</span><p>The score is a review aid, not proof of misconduct.</p></div>
+                    <div className="checklist-item"><span>01</span><p>Read the examination instructions and acknowledge them.</p></div>
+                    <div className="checklist-item"><span>02</span><p>Complete the camera, face detection, and connectivity checks.</p></div>
+                    <div className="checklist-item"><span>03</span><p>Use Pause to stop camera checks temporarily, then resume when ready.</p></div>
                 </div>
             </section>
             <p className="dashboard-disclaimer">
-                The API does not provide a session history list. This dashboard can reopen only a
+                The API does not provide a session history list. This dashboard can check only a
                 session started in this browser.
             </p>
         </PortalLayout>

@@ -4,6 +4,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import AdminDashboard from './pages/AdminDashboard';
 import CandidateInstructions from './pages/CandidateInstructions';
 import CandidateSession from './pages/CandidateSession';
+import CandidateSubmissionSuccess from './pages/CandidateSubmissionSuccess';
 import CandidateRegister from './pages/CandidateRegister';
 import CandidateLogin from './pages/CandidateLogin';
 import AdminLogin from './pages/AdminLogin';
@@ -22,6 +23,7 @@ function App() {
                     <Route element={<ProtectedRoute role="candidate" />}>
                         <Route path="/candidate" element={<ExamDashboard />} />
                         <Route path="/candidate/instructions" element={<CandidateInstructions />} />
+                        <Route path="/candidate/session/:sessionId/submitted" element={<CandidateSubmissionSuccess />} />
                         <Route path="/candidate/session/:sessionId" element={<CandidateSession />} />
                         <Route path="/exam" element={<Navigate to="/candidate" replace />} />
                     </Route>
