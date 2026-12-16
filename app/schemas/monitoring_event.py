@@ -26,6 +26,8 @@ class MonitoringEventResponse(BaseModel):
 class MonitoringEventRecordedResponse(MonitoringEventResponse):
     session_status: str
     integrity_score: int
+    risk_label: str
+    alert_id: int | None = None
 
 
 class SessionMonitoringReport(BaseModel):
@@ -36,5 +38,11 @@ class SessionMonitoringReport(BaseModel):
     total_events: int
     event_counts: dict[str, int]
     integrity_score: int
+    risk_label: str
     score_penalties: dict[str, int]
+    face_presence_penalty: float
+    total_samples: int = 0
+    face_present_samples: int = 0
+    face_presence_ratio: float | None = None
+    recorded_at: datetime | None = None
     events: list[MonitoringEventResponse]
