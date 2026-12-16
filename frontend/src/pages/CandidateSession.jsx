@@ -64,14 +64,21 @@ export default function CandidateSession() {
     }, []);
 
     const handleMonitoringEventRecorded = useCallback((eventData) => {
-        if (!eventData) return;
+        if (eventData?.session_status !== 'DISQUALIFIED') return;
+        setShowSubmitConfirmation(false);
         setSessionRecord((current) => {
-            if (current?.id !== sessionId) return current;
+            if (
+                current?.id !== sessionId
+                || current.data.status === 'DISQUALIFIED'
+                || current.data.status === 'SUBMITTED'
+            ) {
+                return current;
+            }
             return {
                 ...current,
                 data: {
                     ...current.data,
-                    status: eventData.session_status || current.data.status,
+                    status: 'DISQUALIFIED',
                 },
             };
         });
@@ -180,6 +187,10 @@ export default function CandidateSession() {
 
     async function handleSubmitExam() {
         if (submissionInProgress.current) return;
+        if (session.status === 'DISQUALIFIED') {
+            setShowSubmitConfirmation(false);
+            return;
+        }
 
         if (
             session.status === 'IN_PROGRESS'
@@ -485,7 +496,7 @@ export default function CandidateSession() {
                         </div>
                     </div>
 
-                    {showSubmitConfirmation && (
+                    {showSubmitConfirmation && session.status !== 'DISQUALIFIED' && (
                         <div className="submission-dialog-backdrop">
                             <section
                                 className="submission-dialog"

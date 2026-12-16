@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
-import { recordMonitoringEvent } from '../../api/examGuardApi';
+import { recordFaceMetrics, recordMonitoringEvent } from '../../api/examGuardApi';
 
 const VISION_WASM_PATH = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
 const FACE_MISSING_AFTER_MS = 8000;
+const FACE_METRICS_BATCH_SIZE = 10;
 
 export default function FacePresenceMonitor({
     sessionId,
@@ -46,6 +47,10 @@ export default function FacePresenceMonitor({
         let missingSince = null;
         let faceMissingReported = false;
         let cameraUnavailableReported = false;
+        let totalFaceSamples = 0;
+        let facePresentSamples = 0;
+        let pendingMetricBatches = [];
+        let sendingMetricBatches = false;
 
         async function reportEvent(eventType) {
             if (!sessionId) return false;
@@ -63,6 +68,49 @@ export default function FacePresenceMonitor({
                 }
                 return false;
             }
+        }
+
+        async function sendPendingMetricBatches() {
+            if (!sessionId || sendingMetricBatches || pendingMetricBatches.length === 0) return;
+
+            sendingMetricBatches = true;
+            try {
+                while (pendingMetricBatches.length > 0) {
+                    const batch = pendingMetricBatches[0];
+                    try {
+                        const { data } = await recordFaceMetrics(sessionId, batch);
+                        pendingMetricBatches.shift();
+                        if (typeof data?.session_status === 'string') {
+                            onEventRecorded?.({ session_status: data.session_status });
+                        }
+                    } catch (error) {
+                        if (active) {
+                            setErrorMessage(
+                                error.response?.data?.detail ||
+                                error.message ||
+                                'Could not record face metrics.',
+                            );
+                        }
+                        return;
+                    }
+                }
+            } finally {
+                sendingMetricBatches = false;
+            }
+        }
+
+        function queueFaceMetricBatch(flushPartial = false) {
+            if (!sessionId || totalFaceSamples === 0) return;
+            if (!flushPartial && totalFaceSamples < FACE_METRICS_BATCH_SIZE) return;
+
+            pendingMetricBatches.push({
+                batch_id: crypto.randomUUID(),
+                total_samples: totalFaceSamples,
+                face_present_samples: facePresentSamples,
+            });
+            totalFaceSamples = 0;
+            facePresentSamples = 0;
+            void sendPendingMetricBatches();
         }
 
         async function reportCameraUnavailable(message) {
@@ -93,7 +141,14 @@ export default function FacePresenceMonitor({
 
             try {
                 const result = detector.detectForVideo(video, performance.now());
-                if (result.detections.length > 0) {
+                const hasDetectedFace = result.detections.length > 0;
+                if (sessionId) {
+                    totalFaceSamples += 1;
+                    if (hasDetectedFace) facePresentSamples += 1;
+                    queueFaceMetricBatch();
+                }
+
+                if (hasDetectedFace) {
                     missingSince = null;
                     faceMissingReported = false;
                     if (sessionId) onMonitoringWarningChange?.('FACE_MISSING', false);
@@ -214,6 +269,8 @@ export default function FacePresenceMonitor({
         return () => {
             active = false;
             window.clearInterval(intervalId);
+            queueFaceMetricBatch(true);
+            void sendPendingMetricBatches();
             videoTrack?.removeEventListener('ended', handleTrackEnded);
             stopStream();
             detector?.close();

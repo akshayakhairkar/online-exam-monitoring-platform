@@ -2,6 +2,8 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthProvider';
 import ProtectedRoute from './components/ProtectedRoute';
 import AdminDashboard from './pages/AdminDashboard';
+import AdminReports from './pages/AdminReports';
+import AdminAlerts from './pages/admin/AdminAlerts';
 import CandidateInstructions from './pages/CandidateInstructions';
 import CandidateSession from './pages/CandidateSession';
 import CandidateSubmissionSuccess from './pages/CandidateSubmissionSuccess';
@@ -29,6 +31,8 @@ function App() {
                     </Route>
                     <Route element={<ProtectedRoute role="admin" />}>
                         <Route path="/admin" element={<AdminDashboard />} />
+                        <Route path="/admin/reports" element={<AdminReports />} />
+                        <Route path="/admin/alerts" element={<AdminAlerts />} />
                     </Route>
                     <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

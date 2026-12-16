@@ -33,9 +33,17 @@ export default function PortalLayout({ area, title, description, children, examM
                             </NavLink>
                         </>
                     ) : (
-                        <NavLink to="/admin" end className={({ isActive }) => `portal-nav__link${isActive ? ' is-active' : ''}`}>
-                            <span className="portal-nav__icon">▤</span> Session reports
-                        </NavLink>
+                        <>
+                            <NavLink to="/admin" end className={({ isActive }) => `portal-nav__link${isActive ? ' is-active' : ''}`}>
+                                <span className="portal-nav__icon">▦</span> Platform Overview
+                            </NavLink>
+                            <NavLink to="/admin/reports" end className={({ isActive }) => `portal-nav__link${isActive ? ' is-active' : ''}`}>
+                                <span className="portal-nav__icon">▤</span> Session Reports
+                            </NavLink>
+                            <NavLink to="/admin/alerts" end className={({ isActive }) => `portal-nav__link${isActive ? ' is-active' : ''}`}>
+                                <span className="portal-nav__icon" aria-hidden="true">⚑</span> Integrity Alerts
+                            </NavLink>
+                        </>
                     )}
                 </nav>
                 <div className="portal-sidebar__bottom">
@@ -57,7 +65,7 @@ export default function PortalLayout({ area, title, description, children, examM
                     <div className="portal-topbar__mobile-brand"><BrandMark /></div>
                     <div className="portal-topbar__breadcrumb">
                         <span>ExamGuard</span><span aria-hidden="true">/</span>
-                        <strong>{isAdmin ? 'Session reports' : isExamMode ? 'Active examination' : 'Candidate dashboard'}</strong>
+                        <strong>{isAdmin ? title : isExamMode ? 'Active examination' : 'Candidate dashboard'}</strong>
                     </div>
                     <ThemeToggle />
                     <div className="portal-topbar__identity">
@@ -72,7 +80,7 @@ export default function PortalLayout({ area, title, description, children, examM
                     {!isExamMode && (
                         <div className="portal-page-heading">
                             <div>
-                                <span className="eyebrow">{isAdmin ? 'SESSION REPORTS' : 'CANDIDATE DASHBOARD'}</span>
+                                <span className="eyebrow">{isAdmin ? title.toUpperCase() : 'CANDIDATE DASHBOARD'}</span>
                                 <h1>{title}</h1>
                                 {description && <p>{description}</p>}
                             </div>
