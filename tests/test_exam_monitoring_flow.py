@@ -1,8 +1,14 @@
 import asyncio
+import hashlib
 import json
+import os
 import unittest
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+from unittest.mock import patch
 
 from fastapi import FastAPI
+from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -11,9 +17,18 @@ from app.core.security import hash_password
 from app.database.database import Base, get_db
 from app.models.admin import Admin
 from app.models.candidate import Candidate
+from app.models.alert_evidence import AlertEvidence
+from app.models.monitoring_event import MonitoringEvent
+from app.schemas.ai_report import IntegrityAIReport
 from app.routes.auth import router as auth_router
 from app.routes.exam_session import router as session_router
 from app.routes.monitoring_event import router as monitoring_event_router
+from app.routes.analytics import router as analytics_router
+from app.routes.ai_demo import router as ai_demo_router
+from app.routes.alerts import (
+    admin_router as alerts_admin_router,
+    candidate_evidence_router,
+)
 
 
 class ExamMonitoringFlowTests(unittest.TestCase):
@@ -23,6 +38,11 @@ class ExamMonitoringFlowTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
+        self.evidence_key_patch = patch.dict(
+            os.environ,
+            {"EVIDENCE_ENCRYPTION_KEY": Fernet.generate_key().decode("ascii")},
+        )
+        self.evidence_key_patch.start()
         Base.metadata.create_all(self.engine)
         self.session_factory = sessionmaker(bind=self.engine)
 
@@ -51,6 +71,10 @@ class ExamMonitoringFlowTests(unittest.TestCase):
         self.app.include_router(auth_router)
         self.app.include_router(session_router)
         self.app.include_router(monitoring_event_router)
+        self.app.include_router(analytics_router)
+        self.app.include_router(ai_demo_router)
+        self.app.include_router(alerts_admin_router)
+        self.app.include_router(candidate_evidence_router)
 
         def override_get_db():
             with self.session_factory() as db:
@@ -60,11 +84,26 @@ class ExamMonitoringFlowTests(unittest.TestCase):
 
     def tearDown(self):
         self.engine.dispose()
+        self.evidence_key_patch.stop()
 
-    def request(self, method, path, body=None, token=None):
-        raw_body = b"" if body is None else json.dumps(body).encode("utf-8")
+    def request(
+        self,
+        method,
+        path,
+        body=None,
+        token=None,
+        raw_body=None,
+        content_type=None,
+    ):
+        request_body = (
+            raw_body
+            if raw_body is not None
+            else b"" if body is None else json.dumps(body).encode("utf-8")
+        )
         headers = [(b"host", b"testserver")]
-        if body is not None:
+        if content_type:
+            headers.append((b"content-type", content_type.encode("ascii")))
+        elif body is not None:
             headers.append((b"content-type", b"application/json"))
         if token:
             headers.append((b"authorization", f"Bearer {token}".encode("ascii")))
@@ -78,7 +117,7 @@ class ExamMonitoringFlowTests(unittest.TestCase):
                 body_sent = True
                 return {
                     "type": "http.request",
-                    "body": raw_body,
+                    "body": request_body,
                     "more_body": False,
                 }
             return {"type": "http.disconnect"}
@@ -115,7 +154,11 @@ class ExamMonitoringFlowTests(unittest.TestCase):
             key.decode("latin-1").lower(): value.decode("latin-1")
             for key, value in response_start["headers"]
         }
-        decoded_body = json.loads(response_body) if response_body else None
+        decoded_body = (
+            json.loads(response_body)
+            if response_body and "application/json" in response_headers.get("content-type", "")
+            else response_body or None
+        )
         return response_start["status"], response_headers, decoded_body
 
     def login_candidate(self, email, password):
@@ -211,6 +254,39 @@ class ExamMonitoringFlowTests(unittest.TestCase):
             )
             self.assertEqual(status_code, 201)
 
+        face_metrics = {
+            "batch_id": str(uuid4()),
+            "total_samples": 20,
+            "face_present_samples": 18,
+        }
+        face_metrics_path = f"/sessions/{session_id}/face-metrics"
+        status_code, _, _ = self.request(
+            "POST",
+            face_metrics_path,
+            face_metrics,
+            token=candidate_two_token,
+        )
+        self.assertEqual(status_code, 404)
+
+        status_code, _, metrics = self.request(
+            "POST",
+            face_metrics_path,
+            face_metrics,
+            token=candidate_one_token,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(metrics["face_presence_ratio"], 0.9)
+        self.assertEqual(metrics["total_samples"], 20)
+
+        status_code, _, retry_metrics = self.request(
+            "POST",
+            face_metrics_path,
+            face_metrics,
+            token=candidate_one_token,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(retry_metrics["total_samples"], 20)
+
         report_path = f"/sessions/{session_id}/report"
         status_code, _, _ = self.request(
             "GET",
@@ -224,6 +300,7 @@ class ExamMonitoringFlowTests(unittest.TestCase):
         self.assertEqual(report["total_events"], 4)
         self.assertEqual(report["event_counts"]["FACE_MISSING"], 1)
         self.assertEqual(report["event_counts"]["CAMERA_UNAVAILABLE"], 1)
+        self.assertEqual(report["face_presence_ratio"], 0.9)
 
         status_code, _, paused = self.request(
             "POST",
@@ -273,6 +350,231 @@ class ExamMonitoringFlowTests(unittest.TestCase):
         self.assertEqual(status_code, 200)
         self.assertEqual(final_report["session_status"], "SUBMITTED")
         self.assertEqual(final_report["total_events"], 4)
+
+        status_code, _, _ = self.request("GET", "/admin/analytics")
+        self.assertEqual(status_code, 401)
+
+        status_code, _, analytics = self.request(
+            "GET",
+            "/admin/analytics",
+            token=admin_token,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(analytics["session_count"], 1)
+        self.assertEqual(len(analytics["clusters"]["assignments"]), 1)
+        self.assertTrue(analytics["charts"]["integrity_score_distribution"])
+
+        status_code, _, _ = self.request("GET", "/admin/ai-demo/Low")
+        self.assertEqual(status_code, 401)
+        synthetic_report = IntegrityAIReport(
+            summary="Synthetic local-model test report.",
+            observations=["Generated test profile only."],
+            limitations=["Face checks are sampled."],
+            recommended_review="A human reviewer should confirm the context.",
+        )
+        with patch(
+            "app.routes.ai_demo.get_ollama_model",
+            return_value="llama3.2:3b",
+        ), patch(
+            "app.routes.ai_demo.generate_synthetic_integrity_report",
+            return_value=synthetic_report,
+        ):
+            status_code, _, demo_report = self.request(
+                "GET",
+                "/admin/ai-demo/Low",
+                token=admin_token,
+            )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(demo_report["generation_mode"], "ollama")
+        self.assertEqual(demo_report["generation_model"], "llama3.2:3b")
+        self.assertEqual(demo_report["profile"]["profile_type"], "synthetic_demo")
+
+    def test_high_risk_alert_screenshot_and_two_day_retention(self):
+        candidate_token = self.login_candidate(
+            "candidate1@example.com",
+            "candidate-one-pass",
+        )
+        status_code, _, admin_login = self.request(
+            "POST",
+            "/auth/admin-login",
+            {"username": "invigilator", "password": "admin-test-pass"},
+        )
+        self.assertEqual(status_code, 200)
+        admin_token = admin_login["access_token"]
+
+        status_code, _, session = self.request(
+            "POST",
+            "/sessions/start",
+            token=candidate_token,
+        )
+        self.assertEqual(status_code, 200)
+        session_id = session["id"]
+        with self.session_factory() as db:
+            db.add_all(
+                [
+                    MonitoringEvent(session_id=session_id, event_type="FACE_MISSING"),
+                    MonitoringEvent(session_id=session_id, event_type="FACE_MISSING"),
+                    MonitoringEvent(session_id=session_id, event_type="TAB_HIDDEN"),
+                ]
+            )
+            db.commit()
+
+        status_code, _, event_result = self.request(
+            "POST",
+            f"/sessions/{session_id}/events",
+            {"event_type": "WINDOW_BLUR"},
+            token=candidate_token,
+        )
+        self.assertEqual(status_code, 201)
+        self.assertEqual(event_result["risk_label"], "High")
+        self.assertEqual(event_result["session_status"], "DISQUALIFIED")
+        alert_id = event_result["alert_id"]
+        self.assertIsNotNone(alert_id)
+
+        status_code, _, _ = self.request("GET", "/admin/alerts")
+        self.assertEqual(status_code, 401)
+        status_code, _, alerts = self.request(
+            "GET",
+            "/admin/alerts",
+            token=admin_token,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["id"], alert_id)
+        self.assertFalse(alerts[0]["evidence_available"])
+
+        boundary = "exam-evidence-boundary"
+
+        def multipart_body(image, media_type="image/jpeg"):
+            return (
+                f"--{boundary}\r\n"
+                'Content-Disposition: form-data; name="file"; filename="evidence.jpg"\r\n'
+                f"Content-Type: {media_type}\r\n\r\n"
+            ).encode("ascii") + image + f"\r\n--{boundary}--\r\n".encode("ascii")
+
+        upload_path = (
+            f"/sessions/{session_id}/alerts/{alert_id}/evidence"
+        )
+        multipart_type = f"multipart/form-data; boundary={boundary}"
+        status_code, _, _ = self.request(
+            "POST",
+            upload_path,
+            token=candidate_token,
+            raw_body=multipart_body(b"not-a-jpeg"),
+            content_type=multipart_type,
+        )
+        self.assertEqual(status_code, 415)
+
+        image = b"\xff\xd8\xffsynthetic-jpeg-evidence"
+        status_code, _, uploaded = self.request(
+            "POST",
+            upload_path,
+            token=candidate_token,
+            raw_body=multipart_body(image),
+            content_type=multipart_type,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(uploaded["size_bytes"], len(image))
+        evidence_id = uploaded["evidence_id"]
+
+        status_code, _, duplicate = self.request(
+            "POST",
+            upload_path,
+            token=candidate_token,
+            raw_body=multipart_body(image),
+            content_type=multipart_type,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(duplicate["evidence_id"], evidence_id)
+
+        with self.session_factory() as db:
+            evidence = db.query(AlertEvidence).filter(
+                AlertEvidence.id == evidence_id
+            ).one()
+            self.assertNotEqual(evidence.encrypted_content, image)
+            self.assertEqual(evidence.sha256, hashlib.sha256(image).hexdigest())
+            expiry = evidence.expires_at.replace(tzinfo=timezone.utc)
+            remaining = expiry - datetime.now(timezone.utc)
+            self.assertAlmostEqual(remaining.total_seconds(), 2 * 24 * 60 * 60, delta=5)
+
+        status_code, _, _ = self.request(
+            "GET",
+            f"/admin/alerts/{alert_id}/evidence",
+        )
+        self.assertEqual(status_code, 401)
+        status_code, response_headers, retrieved_image = self.request(
+            "GET",
+            f"/admin/alerts/{alert_id}/evidence",
+            token=admin_token,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(retrieved_image, image)
+        self.assertEqual(response_headers["cache-control"], "no-store")
+
+        status_code, _, updated_alert = self.request(
+            "PATCH",
+            f"/admin/alerts/{alert_id}",
+            {"status": "REVIEWED"},
+            token=admin_token,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(updated_alert["status"], "REVIEWED")
+
+        with self.session_factory() as db:
+            evidence = db.query(AlertEvidence).filter(
+                AlertEvidence.id == evidence_id
+            ).one()
+            evidence.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+
+        status_code, _, _ = self.request(
+            "GET",
+            f"/admin/alerts/{alert_id}/evidence",
+            token=admin_token,
+        )
+        self.assertEqual(status_code, 404)
+        with self.session_factory() as db:
+            self.assertIsNone(
+                db.query(AlertEvidence).filter(
+                    AlertEvidence.id == evidence_id
+                ).first()
+            )
+
+    def test_face_metrics_disqualification_creates_high_risk_alert(self):
+        candidate_token = self.login_candidate(
+            "candidate1@example.com",
+            "candidate-one-pass",
+        )
+        status_code, _, session = self.request(
+            "POST",
+            "/sessions/start",
+            token=candidate_token,
+        )
+        self.assertEqual(status_code, 200)
+        session_id = session["id"]
+        with self.session_factory() as db:
+            db.add_all(
+                [
+                    MonitoringEvent(session_id=session_id, event_type="FACE_MISSING")
+                    for _ in range(3)
+                ]
+            )
+            db.commit()
+
+        status_code, _, metrics = self.request(
+            "POST",
+            f"/sessions/{session_id}/face-metrics",
+            {
+                "batch_id": str(uuid4()),
+                "total_samples": 10,
+                "face_present_samples": 0,
+            },
+            token=candidate_token,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(metrics["risk_label"], "High")
+        self.assertEqual(metrics["session_status"], "DISQUALIFIED")
+        self.assertIsNotNone(metrics["alert_id"])
 
 
 if __name__ == "__main__":

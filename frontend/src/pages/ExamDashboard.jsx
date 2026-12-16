@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import API from '../api/axios';
 import { useNavigate } from 'react-router-dom';
-import FacePresenceMonitor from './components/FacePresenceMonitor';
 import formatDateTime from '../utils/formatDateTime';
 import aiDemoQuestions from '../data/aiDemoQuestions';
+
+const FacePresenceMonitor = lazy(() => import('./components/FacePresenceMonitor'));
 
 export default function ExamDashboard() {
     const [sessionId, setSessionId] = useState(null);
@@ -13,7 +14,34 @@ export default function ExamDashboard() {
     const [message, setMessage] = useState('');
     const [monitoringMessage, setMonitoringMessage] = useState('');
     const [loggingOut, setLoggingOut] = useState(false);
+    const [actionPending, setActionPending] = useState(false);
+    const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+    const evidenceCaptureRef = useRef(null);
+    const disqualificationHandledRef = useRef(false);
     const navigate = useNavigate();
+
+    const registerEvidenceCapture = useCallback((capture) => {
+        evidenceCaptureRef.current = capture;
+    }, []);
+
+    const handleDisqualified = useCallback(async (integrityScore, alertId) => {
+        if (disqualificationHandledRef.current) return;
+        disqualificationHandledRef.current = true;
+        let evidenceMessage = '';
+        if (alertId) {
+            const captureEvidence = evidenceCaptureRef.current;
+            const captureError = captureEvidence
+                ? await captureEvidence(alertId)
+                : 'The webcam was not available to capture a screenshot.';
+            evidenceMessage = captureError
+                ? ` Screenshot evidence could not be saved: ${captureError}`
+                : ' Screenshot evidence was securely saved.';
+        }
+        setStatus('DISQUALIFIED');
+        setMessage(
+            `You have been disqualified because your integrity score fell to 60 or lower (${integrityScore}/100).${evidenceMessage}`
+        );
+    }, []);
 
     useEffect(() => {
         if (!localStorage.getItem('token') || localStorage.getItem('role') !== 'candidate') {
@@ -36,10 +64,7 @@ export default function ExamDashboard() {
                     event_type: eventType,
                 });
                 if (data.session_status === 'DISQUALIFIED') {
-                    setStatus(data.session_status);
-                    setMessage(
-                        `You have been disqualified because your integrity score fell to 60 or lower (${data.integrity_score}/100).`
-                    );
+                    await handleDisqualified(data.integrity_score, data.alert_id);
                 }
                 setMonitoringMessage('');
             } catch (error) {
@@ -93,53 +118,73 @@ export default function ExamDashboard() {
             window.removeEventListener('blur', handleWindowBlur);
             window.removeEventListener('focus', handleWindowFocus);
         };
-    }, [sessionId, status]);
+    }, [handleDisqualified, sessionId, status]);
 
     const startExam = async () => {
+        setActionPending(true);
+        setMessage('');
         try {
             const res = await API.post('/sessions/start');
+            disqualificationHandledRef.current = false;
             setSessionId(res.data.id);
             setStatus(res.data.status);
-            setMessage(`✅ Exam started! Session ID: ${res.data.id}`);
+            setMessage(`Exam started. Session ID: ${res.data.id}`);
         } catch (err) {
-            setMessage(`❌ ${err.response?.data?.detail}`);
+            setMessage(`Could not start the exam: ${err.response?.data?.detail || err.message}`);
+        } finally {
+            setActionPending(false);
         }
     };
 
     const pauseExam = async () => {
-        const res = await API.post(`/sessions/${sessionId}/pause`);
-        setStatus(res.data.status);
-        setMessage('⏸️ Exam paused.');
+        setActionPending(true);
+        try {
+            const res = await API.post(`/sessions/${sessionId}/pause`);
+            setStatus(res.data.status);
+            setMessage('Exam paused.');
+        } catch (err) {
+            setMessage(`Could not pause the exam: ${err.response?.data?.detail || err.message}`);
+        } finally {
+            setActionPending(false);
+        }
     };
 
     const resumeExam = async () => {
-        const res = await API.post(`/sessions/${sessionId}/resume`);
-        setStatus(res.data.status);
-        setMessage('▶️ Exam resumed.');
+        setActionPending(true);
+        try {
+            const res = await API.post(`/sessions/${sessionId}/resume`);
+            setStatus(res.data.status);
+            setMessage('Exam resumed.');
+        } catch (err) {
+            setMessage(`Could not resume the exam: ${err.response?.data?.detail || err.message}`);
+        } finally {
+            setActionPending(false);
+        }
     };
 
     const submitExam = async () => {
-        const res = await API.post(`/sessions/${sessionId}/submit`);
-        const finalScore = aiDemoQuestions.reduce(
-            (total, question, index) =>
-                total + (answers[index] === question.correctOption ? 1 : 0),
-            0
-        );
-        setScore(finalScore);
-        setStatus(res.data.status);
-        setMessage(
-            `✅ Exam submitted at ${formatDateTime(res.data.end_time)}. Your score: ${finalScore}/${aiDemoQuestions.length}.`
-        );
+        setActionPending(true);
+        try {
+            const res = await API.post(`/sessions/${sessionId}/submit`);
+            const finalScore = aiDemoQuestions.reduce(
+                (total, question, index) =>
+                    total + (answers[index] === question.correctOption ? 1 : 0),
+                0
+            );
+            setScore(finalScore);
+            setStatus(res.data.status);
+            setMessage(`Exam submitted at ${formatDateTime(res.data.end_time)}.`);
+        } catch (err) {
+            setMessage(`Could not submit the exam: ${err.response?.data?.detail || err.message}`);
+        } finally {
+            setActionPending(false);
+        }
     };
 
     const answeredCount = Object.keys(answers).length;
-
-    const handleDisqualified = useCallback((integrityScore) => {
-        setStatus('DISQUALIFIED');
-        setMessage(
-            `You have been disqualified because your integrity score fell to 60 or lower (${integrityScore}/100).`
-        );
-    }, []);
+    const currentQuestion = aiDemoQuestions[currentQuestionIndex];
+    const isSubmitted = status === 'SUBMITTED';
+    const isCurrentQuestionAnswered = answers[currentQuestionIndex] !== undefined;
 
     const handleLogout = async () => {
         setLoggingOut(true);
@@ -160,19 +205,19 @@ export default function ExamDashboard() {
     };
 
     return (
-        <main style={styles.container}>
-            <div style={styles.header}>
+        <main className="exam-page" style={styles.container}>
+            <div className="exam-header" style={styles.header}>
                 <h2>📝 AI Fundamentals Demo Exam</h2>
                 <button
                     onClick={handleLogout}
-                    disabled={loggingOut}
+                    disabled={loggingOut || actionPending}
                     style={styles.logoutBtn}
                 >
                     {loggingOut ? 'Submitting...' : 'Logout'}
                 </button>
             </div>
 
-            <section style={styles.examInfo}>
+            <section className="exam-info" style={styles.examInfo}>
                 <p>{aiDemoQuestions.length} multiple-choice questions about artificial intelligence.</p>
                 <p>
                     {sessionId
@@ -182,85 +227,196 @@ export default function ExamDashboard() {
             </section>
 
             {!sessionId ? (
-                <button onClick={startExam} style={styles.startBtn}>▶ Start AI Demo Exam</button>
+                <button
+                    onClick={startExam}
+                    disabled={actionPending}
+                    style={styles.startBtn}
+                >
+                    {actionPending ? 'Starting...' : 'Start AI Demo Exam'}
+                </button>
             ) : (
                 <>
-                    <div style={styles.statusBox}>
+                    <div className="status-box" style={styles.statusBox}>
                         <p><strong>Session ID:</strong> {sessionId}</p>
-                        <p><strong>Status:</strong> <span style={{ color: statusColor(status) }}>{status}</span></p>
+                        <p>
+                            <strong>Status:</strong>{' '}
+                            <span className={`exam-status-badge ${status.toLowerCase()}`}>
+                                {status}
+                            </span>
+                        </p>
                         <p><strong>Questions answered:</strong> {answeredCount}/{aiDemoQuestions.length}</p>
                     </div>
                     {status === 'IN_PROGRESS' && (
-                        <FacePresenceMonitor
-                            sessionId={sessionId}
-                            onDisqualified={handleDisqualified}
-                        />
+                        <Suspense fallback={<p role="status">Loading face monitoring...</p>}>
+                            <FacePresenceMonitor
+                                sessionId={sessionId}
+                                onDisqualified={handleDisqualified}
+                                onEvidenceCaptureReady={registerEvidenceCapture}
+                            />
+                        </Suspense>
                     )}
-                    <section style={styles.questions} aria-label="AI demo exam questions">
-                        {aiDemoQuestions.map((question, questionIndex) => {
-                            const selectedOption = answers[questionIndex];
-                            const isSubmitted = status === 'SUBMITTED';
+                    <section className="question-workspace" aria-label="AI demo exam questions">
+                        <div className="question-progress">
+                            <div className="question-progress-heading">
+                                <div>
+                                    <span className="eyebrow">YOUR PROGRESS</span>
+                                    <h3>Question {currentQuestionIndex + 1} of {aiDemoQuestions.length}</h3>
+                                </div>
+                                <span className={`answer-progress ${isCurrentQuestionAnswered ? 'answered' : ''}`}>
+                                    {isCurrentQuestionAnswered ? 'Answer saved' : 'Not answered'}
+                                </span>
+                            </div>
+                            <div
+                                className="question-progress-track"
+                                role="progressbar"
+                                aria-label="Question navigation progress"
+                                aria-valuemin={1}
+                                aria-valuemax={aiDemoQuestions.length}
+                                aria-valuenow={currentQuestionIndex + 1}
+                            >
+                                <span
+                                    className="question-progress-fill"
+                                    style={{
+                                        width: `${((currentQuestionIndex + 1) / aiDemoQuestions.length) * 100}%`,
+                                    }}
+                                />
+                            </div>
+                            <div className="question-steps" aria-label="Jump to question">
+                                {aiDemoQuestions.map((question, index) => {
+                                    const isAnswered = answers[index] !== undefined;
+                                    const isCorrect = isSubmitted
+                                        && answers[index] === question.correctOption;
+                                    const stepClass = [
+                                        'question-step',
+                                        index === currentQuestionIndex ? 'current' : '',
+                                        isAnswered ? 'answered' : '',
+                                        isSubmitted
+                                            ? isCorrect
+                                                ? 'correct'
+                                                : isAnswered
+                                                    ? 'incorrect'
+                                                    : ''
+                                            : '',
+                                    ].filter(Boolean).join(' ');
 
-                            return (
-                                <fieldset key={question.question} style={styles.question}>
-                                    <legend style={styles.questionTitle}>
-                                        {questionIndex + 1}. {question.question}
-                                    </legend>
-                                    {question.options.map((option, optionIndex) => {
-                                        const isCorrect = optionIndex === question.correctOption;
+                                    return (
+                                        <button
+                                            key={question.question}
+                                            type="button"
+                                            className={stepClass}
+                                            aria-label={`Go to question ${index + 1}${isAnswered ? ', answered' : ', not answered'}`}
+                                            aria-current={index === currentQuestionIndex ? 'step' : undefined}
+                                            onClick={() => setCurrentQuestionIndex(index)}
+                                        >
+                                            {index + 1}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        <div className="question-card" key={currentQuestion.question}>
+                            <div className="question-card-heading">
+                                <span className="question-number">
+                                    QUESTION {String(currentQuestionIndex + 1).padStart(2, '0')}
+                                </span>
+                                <span className="question-points">1 point</span>
+                            </div>
+                            <fieldset
+                                className="question-fieldset"
+                                disabled={status !== 'IN_PROGRESS'}
+                            >
+                                <legend className="question-title">
+                                    {currentQuestion.question}
+                                </legend>
+                                <div className="answer-options">
+                                    {currentQuestion.options.map((option, optionIndex) => {
+                                        const selectedOption = answers[currentQuestionIndex];
+                                        const isCorrect = optionIndex === currentQuestion.correctOption;
                                         const isSelected = selectedOption === optionIndex;
-                                        const showResult = isSubmitted && (isCorrect || isSelected);
+                                        const optionClass = [
+                                            'answer-option',
+                                            isSelected ? 'selected' : '',
+                                            isSubmitted && isCorrect ? 'correct' : '',
+                                            isSubmitted && isSelected && !isCorrect ? 'incorrect' : '',
+                                        ].filter(Boolean).join(' ');
 
                                         return (
-                                            <label
-                                                key={option}
-                                                style={{
-                                                    ...styles.option,
-                                                    ...(showResult
-                                                        ? isCorrect
-                                                            ? styles.correctOption
-                                                            : styles.incorrectOption
-                                                        : {}),
-                                                }}
-                                            >
+                                            <label key={option} className={optionClass}>
                                                 <input
                                                     type="radio"
-                                                    name={`question-${questionIndex}`}
+                                                    name={`question-${currentQuestionIndex}`}
                                                     value={optionIndex}
                                                     checked={isSelected}
-                                                    disabled={status !== 'IN_PROGRESS'}
                                                     onChange={() => setAnswers((current) => ({
                                                         ...current,
-                                                        [questionIndex]: optionIndex,
+                                                        [currentQuestionIndex]: optionIndex,
                                                     }))}
                                                 />
-                                                <span>{option}</span>
+                                                <span className="answer-letter">
+                                                    {String.fromCharCode(65 + optionIndex)}
+                                                </span>
+                                                <span className="answer-text">{option}</span>
                                             </label>
                                         );
                                     })}
-                                    {isSubmitted && (
-                                        <p style={styles.explanation}>
-                                            {selectedOption === question.correctOption
-                                                ? 'Correct. '
-                                                : selectedOption === undefined
-                                                    ? 'Not answered. '
-                                                    : 'Incorrect. '}
-                                            {question.explanation}
-                                        </p>
-                                    )}
-                                </fieldset>
-                            );
-                        })}
+                                </div>
+                            </fieldset>
+                            {isSubmitted && (
+                                <div className="answer-explanation" role="status">
+                                    <strong>
+                                        {answers[currentQuestionIndex] === currentQuestion.correctOption
+                                            ? 'Correct answer'
+                                            : answers[currentQuestionIndex] === undefined
+                                                ? 'Not answered'
+                                                : 'Review this answer'}
+                                    </strong>
+                                    <p>{currentQuestion.explanation}</p>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="question-navigation">
+                            <button
+                                type="button"
+                                className="question-nav-button previous"
+                                onClick={() => setCurrentQuestionIndex((index) => Math.max(0, index - 1))}
+                                disabled={currentQuestionIndex === 0 || actionPending}
+                            >
+                                <span aria-hidden="true">←</span> Previous
+                            </button>
+                            <span className="question-nav-count">
+                                {answeredCount} of {aiDemoQuestions.length} answered
+                            </span>
+                            <button
+                                type="button"
+                                className="question-nav-button next"
+                                onClick={() => setCurrentQuestionIndex((index) => Math.min(
+                                    aiDemoQuestions.length - 1,
+                                    index + 1
+                                ))}
+                                disabled={currentQuestionIndex === aiDemoQuestions.length - 1 || actionPending}
+                            >
+                                Next <span aria-hidden="true">→</span>
+                            </button>
+                        </div>
                     </section>
-                    <div style={styles.buttonRow}>
-                        <button type="button" onClick={pauseExam} disabled={status !== 'IN_PROGRESS'} style={styles.pauseBtn}>⏸ Pause</button>
-                        <button type="button" onClick={resumeExam} disabled={status !== 'PAUSED'} style={styles.resumeBtn}>▶ Resume</button>
-                        <button type="button" onClick={submitExam} disabled={status === 'SUBMITTED' || status === 'DISQUALIFIED'} style={styles.submitBtn}>✅ Submit Exam</button>
+                    <div className="button-row" style={styles.buttonRow}>
+                        <button type="button" onClick={pauseExam} disabled={status !== 'IN_PROGRESS' || actionPending} style={styles.pauseBtn}>Pause</button>
+                        <button type="button" onClick={resumeExam} disabled={status !== 'PAUSED' || actionPending} style={styles.resumeBtn}>Resume</button>
+                        <button type="button" onClick={submitExam} disabled={status === 'SUBMITTED' || status === 'DISQUALIFIED' || actionPending} style={styles.submitBtn}>
+                            {actionPending ? 'Saving...' : 'Submit exam'}
+                        </button>
                     </div>
                     {score !== null && (
-                        <p role="status" style={styles.result}>
-                            Final score: {score}/{aiDemoQuestions.length} ({Math.round((score / aiDemoQuestions.length) * 100)}%)
-                        </p>
+                        <section className="exam-result" role="status">
+                            <span className="eyebrow">EXAM COMPLETE</span>
+                            <strong>{score} / {aiDemoQuestions.length}</strong>
+                            <span>
+                                {Math.round((score / aiDemoQuestions.length) * 100)}% correct
+                            </span>
+                            <p>Use the question numbers above to review your answers and explanations.</p>
+                        </section>
                     )}
                 </>
             )}
@@ -270,26 +426,16 @@ export default function ExamDashboard() {
     );
 }
 
-const statusColor = (s) => ({ IN_PROGRESS: 'green', PAUSED: 'orange', SUBMITTED: 'blue', DISQUALIFIED: 'red' }[s] || 'gray');
-
 const styles = {
-    container: { maxWidth: '900px', margin: '40px auto', padding: '30px', border: '1px solid #ccc', borderRadius: '10px', textAlign: 'left' },
-    header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
+    container: { width: 'min(100% - 32px, 1180px)', maxWidth: '1180px', margin: '24px auto', padding: 'clamp(16px, 3vw, 32px)', border: '1px solid #dce3ed', borderRadius: '16px', textAlign: 'left' },
+    header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' },
     examInfo: { padding: '16px', margin: '20px 0', background: '#f9fafb', borderRadius: '8px' },
     startBtn: { width: '100%', padding: '12px', backgroundColor: '#16a34a', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '16px' },
     statusBox: { background: '#f9fafb', padding: '15px', borderRadius: '8px', marginBottom: '20px' },
-    questions: { display: 'grid', gap: '14px', margin: '20px 0' },
-    question: { minWidth: 0, margin: 0, padding: '16px', border: '1px solid #d1d5db', borderRadius: '8px' },
-    questionTitle: { padding: '0 6px', fontWeight: 'bold', color: 'var(--text-h)' },
-    option: { display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '9px', marginTop: '6px', borderRadius: '6px', cursor: 'pointer' },
-    correctOption: { background: '#dcfce7', color: '#166534' },
-    incorrectOption: { background: '#fee2e2', color: '#991b1b' },
-    explanation: { marginTop: '10px', color: 'var(--text)' },
     buttonRow: { display: 'flex', flexWrap: 'wrap', gap: '10px' },
     pauseBtn: { flex: 1, padding: '12px', backgroundColor: '#f59e0b', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
     resumeBtn: { flex: 1, padding: '12px', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
     submitBtn: { flex: 1, padding: '12px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
     logoutBtn: { padding: '8px 16px', backgroundColor: '#ef4444', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' },
-    result: { marginTop: '20px', padding: '16px', background: '#eff6ff', borderRadius: '8px', fontWeight: 'bold' },
     message: { marginTop: '20px', fontWeight: 'bold' }
 };

@@ -5,8 +5,13 @@ import API from '../../api/axios';
 const VISION_WASM_PATH =
     'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
 const FACE_MISSING_AFTER_MS = 8000;
+const METRICS_FLUSH_INTERVAL_MS = 15000;
 
-export default function FacePresenceMonitor({ sessionId, onDisqualified }) {
+export default function FacePresenceMonitor({
+    sessionId,
+    onDisqualified,
+    onEvidenceCaptureReady,
+}) {
     const videoRef = useRef(null);
     const cameraUnavailableReportedRef = useRef(false);
     const [cameraStatus, setCameraStatus] = useState('Starting camera...');
@@ -19,8 +24,107 @@ export default function FacePresenceMonitor({ sessionId, onDisqualified }) {
         let videoTrack = null;
         let detector = null;
         let intervalId = null;
+        let metricsIntervalId = null;
         let missingSince = null;
         let faceMissingReported = false;
+        let pendingTotalSamples = 0;
+        let pendingFacePresentSamples = 0;
+        let pendingBatchId = null;
+        let metricsFlushInFlight = false;
+        let flushQueued = false;
+
+        const captureAndUploadEvidence = async (alertId) => {
+            const video = videoRef.current;
+            if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+                return 'The webcam has no usable frame.';
+            }
+
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                const context = canvas.getContext('2d');
+                if (!context) {
+                    return 'Could not prepare the screenshot image.';
+                }
+                context.drawImage(video, 0, 0, canvas.width, canvas.height);
+                const image = await new Promise((resolve) => {
+                    canvas.toBlob(resolve, 'image/jpeg', 0.85);
+                });
+                if (!image) {
+                    return 'The browser could not encode the screenshot.';
+                }
+
+                const formData = new FormData();
+                formData.append('file', image, 'exam-evidence.jpg');
+                await API.post(
+                    `/sessions/${sessionId}/alerts/${alertId}/evidence`,
+                    formData,
+                    { headers: { 'Content-Type': 'multipart/form-data' } }
+                );
+                return null;
+            } catch (error) {
+                return (
+                    error.response?.data?.detail ||
+                    error.message ||
+                    'Request failed'
+                );
+            }
+        };
+
+        onEvidenceCaptureReady(captureAndUploadEvidence);
+
+        const flushFaceMetrics = async () => {
+            if (metricsFlushInFlight) {
+                flushQueued = true;
+                return;
+            }
+            if (pendingTotalSamples === 0) {
+                return;
+            }
+
+            metricsFlushInFlight = true;
+            let batchSaved = false;
+            const batch = {
+                batch_id: pendingBatchId || crypto.randomUUID(),
+                total_samples: pendingTotalSamples,
+                face_present_samples: pendingFacePresentSamples,
+            };
+            pendingBatchId = batch.batch_id;
+
+            try {
+                const response = await API.post(
+                    `/sessions/${sessionId}/face-metrics`,
+                    batch
+                );
+                pendingTotalSamples -= batch.total_samples;
+                pendingFacePresentSamples -= batch.face_present_samples;
+                pendingBatchId = null;
+                batchSaved = true;
+                if (response.data.session_status === 'DISQUALIFIED') {
+                    void onDisqualified(
+                        response.data.integrity_score,
+                        response.data.alert_id
+                    );
+                }
+            } catch (error) {
+                if (active) {
+                    const detail =
+                        error.response?.data?.detail ||
+                        error.message ||
+                        'Request failed';
+                    setErrorMessage(`Could not save face metrics: ${detail}`);
+                }
+            } finally {
+                metricsFlushInFlight = false;
+                const flushAgain =
+                    flushQueued && pendingTotalSamples > 0 && batchSaved;
+                flushQueued = false;
+                if (flushAgain) {
+                    void flushFaceMetrics();
+                }
+            }
+        };
 
         const reportEvent = async (eventType) => {
             try {
@@ -28,7 +132,10 @@ export default function FacePresenceMonitor({ sessionId, onDisqualified }) {
                     event_type: eventType,
                 });
                 if (response.data.session_status === 'DISQUALIFIED') {
-                    onDisqualified(response.data.integrity_score);
+                    void onDisqualified(
+                        response.data.integrity_score,
+                        response.data.alert_id
+                    );
                 }
                 return true;
             } catch (error) {
@@ -68,7 +175,9 @@ export default function FacePresenceMonitor({ sessionId, onDisqualified }) {
 
             try {
                 const result = detector.detectForVideo(video, performance.now());
+                pendingTotalSamples += 1;
                 if (result.detections.length > 0) {
+                    pendingFacePresentSamples += 1;
                     missingSince = null;
                     faceMissingReported = false;
                     setCameraStatus('Face detected');
@@ -176,6 +285,10 @@ export default function FacePresenceMonitor({ sessionId, onDisqualified }) {
             cameraUnavailableReportedRef.current = false;
             setCameraStatus('Face monitoring active');
             intervalId = window.setInterval(checkFace, 1000);
+            metricsIntervalId = window.setInterval(
+                () => void flushFaceMetrics(),
+                METRICS_FLUSH_INTERVAL_MS
+            );
         };
 
         void startMonitoring();
@@ -183,11 +296,19 @@ export default function FacePresenceMonitor({ sessionId, onDisqualified }) {
         return () => {
             active = false;
             window.clearInterval(intervalId);
+            window.clearInterval(metricsIntervalId);
+            void flushFaceMetrics();
             videoTrack?.removeEventListener('ended', handleTrackEnded);
             stopStream();
             detector?.close();
+            onEvidenceCaptureReady(null);
         };
-    }, [sessionId, retryAttempt, onDisqualified]);
+    }, [
+        sessionId,
+        retryAttempt,
+        onDisqualified,
+        onEvidenceCaptureReady,
+    ]);
 
     const retryCamera = () => {
         setCameraStatus('Starting camera...');
