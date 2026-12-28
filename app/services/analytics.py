@@ -1,66 +1,119 @@
-import base64
-from io import BytesIO
-from threading import Lock
+from datetime import datetime, timedelta, timezone
 
-import matplotlib
-
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
-import seaborn as sns
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
-from app.services.integrity_analysis import EVENT_PENALTIES, score_sessions
+from app.services.integrity_analysis import (
+    DISQUALIFICATION_THRESHOLD,
+    EVENT_PENALTIES,
+    score_sessions,
+)
 
-_PLOT_LOCK = Lock()
-RISK_ORDER = ["Low", "Medium", "High"]
 SCORE_BUCKETS = ["0-20", "21-40", "41-60", "61-80", "81-100"]
+RISK_ORDER = ["Low", "Medium", "High"]
+TREND_DAYS = 14
+RECENT_SESSION_LIMIT = 10
+MAX_CLUSTERS = 3
 
 
-def _encode_plot(figure) -> str:
-    buffer = BytesIO()
-    figure.tight_layout()
-    figure.savefig(buffer, format="png", dpi=100)
-    plt.close(figure)
-    return base64.b64encode(buffer.getvalue()).decode("ascii")
+def _event_frequency_heatmap(scored: pd.DataFrame) -> dict:
+    cohorts = {
+        risk_label: scored[scored["risk_label"] == risk_label]
+        for risk_label in RISK_ORDER
+    }
+    return {
+        "event_types": list(EVENT_PENALTIES),
+        "risk_levels": RISK_ORDER,
+        "session_counts": {
+            risk_label: int(len(cohort))
+            for risk_label, cohort in cohorts.items()
+        },
+        "average_counts": [
+            [
+                round(float(cohort[event_type].mean()), 2)
+                if not cohort.empty
+                else 0.0
+                for cohort in cohorts.values()
+            ]
+            for event_type in EVENT_PENALTIES
+        ],
+    }
 
 
-def _distribution_chart(distribution: list[dict]) -> str:
-    with _PLOT_LOCK:
-        figure, axis = plt.subplots(figsize=(8, 4))
-        axis.bar(
-            [item["bucket"] for item in distribution],
-            [item["session_count"] for item in distribution],
-            color="#4f46e5",
+def _cluster_sessions(scored: pd.DataFrame) -> tuple[dict, dict[int, int]]:
+    feature_names = [*EVENT_PENALTIES, "face_presence_ratio"]
+    empty_summary = {
+        "feature_names": feature_names,
+        "imputed_face_presence_count": 0,
+        "profiles": [],
+    }
+    if scored.empty:
+        return empty_summary, {}
+
+    features = scored[feature_names].copy()
+    missing_face_presence = features["face_presence_ratio"].isna()
+    face_presence_median = features["face_presence_ratio"].median()
+    features["face_presence_ratio"] = features["face_presence_ratio"].fillna(
+        float(face_presence_median) if pd.notna(face_presence_median) else 0.5
+    )
+    cluster_count = min(
+        MAX_CLUSTERS,
+        int(features.drop_duplicates().shape[0]),
+        len(features),
+    )
+    standardized_features = StandardScaler().fit_transform(features)
+    labels = KMeans(
+        n_clusters=cluster_count,
+        random_state=42,
+        n_init=10,
+    ).fit_predict(standardized_features)
+
+    clustered = scored.copy()
+    clustered["cluster_id"] = labels
+    profiles = []
+    for cluster_id, cluster in clustered.groupby("cluster_id", sort=True):
+        average_face_presence = cluster["face_presence_ratio"].mean()
+        profiles.append(
+            {
+                "cluster_id": int(cluster_id),
+                "session_count": int(len(cluster)),
+                "average_integrity_score": round(
+                    float(cluster["integrity_score"].mean()),
+                    2,
+                ),
+                "average_face_presence_ratio": (
+                    round(float(average_face_presence), 4)
+                    if pd.notna(average_face_presence)
+                    else None
+                ),
+                "average_event_counts": {
+                    event_type: round(float(cluster[event_type].mean()), 2)
+                    for event_type in EVENT_PENALTIES
+                },
+            }
         )
-        axis.set(title="Integrity score distribution", xlabel="Score range", ylabel="Sessions")
-        return _encode_plot(figure)
 
-
-def _heatmap_chart(heatmap: pd.DataFrame) -> str:
-    with _PLOT_LOCK:
-        figure, axis = plt.subplots(figsize=(8, 4))
-        sns.heatmap(
-            heatmap,
-            annot=True,
-            fmt=".2f",
-            cmap="YlOrRd",
-            linewidths=0.5,
-            ax=axis,
-        )
-        axis.set(
-            title="Average event frequency by risk level",
-            xlabel="Risk level",
-            ylabel="Event type",
-        )
-        return _encode_plot(figure)
+    session_clusters = {
+        int(session_id): int(cluster_id)
+        for session_id, cluster_id in zip(clustered["session_id"], labels)
+    }
+    return {
+        **empty_summary,
+        "imputed_face_presence_count": int(missing_face_presence.sum()),
+        "profiles": profiles,
+    }, session_clusters
 
 
 def analyze_sessions(sessions: pd.DataFrame) -> dict:
-    required = {"session_id", "face_presence_ratio", *EVENT_PENALTIES}
+    required = {
+        "session_id",
+        "status",
+        "start_time",
+        "total_events",
+        "face_presence_ratio",
+        *EVENT_PENALTIES,
+    }
     missing = required - set(sessions.columns)
     if missing:
         raise ValueError(f"Missing required columns: {sorted(missing)}")
@@ -86,107 +139,103 @@ def analyze_sessions(sessions: pd.DataFrame) -> dict:
         for bucket in SCORE_BUCKETS
     ]
 
-    heatmap = (
-        scored.groupby("risk_label", observed=False)[list(EVENT_PENALTIES)]
-        .mean()
-        .reindex(RISK_ORDER)
-        .transpose()
-        .fillna(0)
-    )
-    heatmap_data = {
-        "event_types": list(heatmap.index),
-        "risk_levels": list(heatmap.columns),
-        "average_counts": [
-            [round(float(value), 2) for value in row]
-            for row in heatmap.to_numpy().tolist()
-        ],
-    }
+    status_distribution = [
+        {"status": str(status), "session_count": int(count)}
+        for status, count in scored["status"].value_counts().sort_index().items()
+    ]
 
-    risk_cohorts = []
-    for risk_label in RISK_ORDER:
-        cohort = scored[scored["risk_label"] == risk_label]
-        if cohort.empty:
-            continue
-        average_face_ratio = cohort["face_presence_ratio"].mean()
-        risk_cohorts.append(
+    today = datetime.now(timezone.utc).date()
+    first_day = today - timedelta(days=TREND_DAYS - 1)
+    start_dates = pd.to_datetime(scored["start_time"], utc=True, errors="raise").dt.date
+    daily_counts = start_dates.value_counts()
+    sessions_over_time = [
+        {
+            "date": (first_day + timedelta(days=offset)).isoformat(),
+            "session_count": int(daily_counts.get(
+                first_day + timedelta(days=offset),
+                0,
+            )),
+        }
+        for offset in range(TREND_DAYS)
+    ]
+
+    event_counts = [
+        {
+            "event_type": event_type,
+            "count": int(scored[event_type].sum()),
+        }
+        for event_type in EVENT_PENALTIES
+    ]
+    event_frequency_heatmap = _event_frequency_heatmap(scored)
+    clusters, session_clusters = _cluster_sessions(scored)
+    average_integrity_score = (
+        round(float(scored["integrity_score"].mean()), 2)
+        if not scored.empty
+        else None
+    )
+    review_count = int(
+        (scored["integrity_score"] <= DISQUALIFICATION_THRESHOLD).sum()
+    )
+
+    recent = scored.copy()
+    recent["start_time"] = pd.to_datetime(
+        recent["start_time"],
+        utc=True,
+        errors="raise",
+    )
+    recent = recent.sort_values(
+        ["start_time", "session_id"],
+        ascending=[False, False],
+    ).head(RECENT_SESSION_LIMIT)
+    recent_sessions = [
+        {
+            "session_id": int(row.session_id),
+            "status": str(row.status),
+            "start_time": row.start_time.isoformat(),
+            "integrity_score": int(row.integrity_score),
+            "total_events": int(row.total_events),
+            "cluster_id": session_clusters[int(row.session_id)],
+        }
+        for row in recent.itertuples()
+    ]
+
+    session_summaries = []
+    for row in scored.itertuples():
+        session_id = int(row.session_id)
+        start_time = pd.to_datetime(row.start_time, utc=True, errors="raise")
+        session_summaries.append(
             {
-                "risk_label": risk_label,
-                "session_count": int(len(cohort)),
-                "average_integrity_score": round(
-                    float(cohort["integrity_score"].mean()), 2
-                ),
-                "average_face_presence_ratio": (
-                    round(float(average_face_ratio), 4)
-                    if pd.notna(average_face_ratio)
+                "session_id": session_id,
+                "status": str(row.status),
+                "start_time": start_time.isoformat(),
+                "integrity_score": int(row.integrity_score),
+                "risk_label": str(row.risk_label),
+                "total_events": int(row.total_events),
+                "face_presence_ratio": (
+                    float(row.face_presence_ratio)
+                    if pd.notna(row.face_presence_ratio)
                     else None
                 ),
-                "average_event_counts": {
-                    event_type: round(float(cohort[event_type].mean()), 2)
+                "event_counts": {
+                    event_type: int(getattr(row, event_type))
                     for event_type in EVENT_PENALTIES
                 },
+                "cluster_id": session_clusters[session_id],
             }
         )
 
-    cluster_assignments = []
-    cluster_profiles = []
-    if not scored.empty:
-        feature_columns = list(EVENT_PENALTIES) + [
-            "face_presence_ratio",
-            "integrity_score",
-        ]
-        features = scored[feature_columns].copy()
-        ratio = features["face_presence_ratio"]
-        ratio_median = ratio.median()
-        features["face_presence_ratio"] = ratio.fillna(
-            float(ratio_median) if pd.notna(ratio_median) else 0.5
-        )
-        feature_values = StandardScaler().fit_transform(features)
-        distinct_profiles = np.unique(feature_values, axis=0).shape[0]
-        cluster_count = min(3, distinct_profiles)
-        labels = KMeans(
-            n_clusters=cluster_count,
-            random_state=42,
-            n_init=10,
-        ).fit_predict(feature_values)
-        scored["cluster_id"] = labels
-        cluster_assignments = [
-            {
-                "session_id": int(row.session_id),
-                "cluster_id": int(row.cluster_id),
-            }
-            for row in scored.itertuples()
-        ]
-        for cluster_id, cluster in scored.groupby("cluster_id", sort=True):
-            cluster_profiles.append(
-                {
-                    "cluster_id": int(cluster_id),
-                    "session_count": int(len(cluster)),
-                    "average_integrity_score": round(
-                        float(cluster["integrity_score"].mean()), 2
-                    ),
-                    "risk_counts": {
-                        risk_label: int(
-                            (cluster["risk_label"] == risk_label).sum()
-                        )
-                        for risk_label in RISK_ORDER
-                    },
-                }
-            )
-
-    score_chart = _distribution_chart(score_distribution)
-    heatmap_chart = _heatmap_chart(heatmap)
-
+    submitted_count = int((scored["status"] == "SUBMITTED").sum())
     return {
         "session_count": int(len(scored)),
+        "submitted_count": submitted_count,
+        "average_integrity_score": average_integrity_score,
+        "review_count": review_count,
+        "session_status_distribution": status_distribution,
+        "sessions_over_time": sessions_over_time,
         "integrity_score_distribution": score_distribution,
-        "event_frequency_heatmap": heatmap_data,
-        "risk_cohorts": risk_cohorts,
-        "clusters": {
-            "assignments": cluster_assignments,
-            "profiles": cluster_profiles,
-        },
-        "charts": {
-            "integrity_score_distribution": score_chart,
-            "event_frequency_heatmap": heatmap_chart,
-        },
+        "event_frequency_heatmap": event_frequency_heatmap,
+        "clusters": clusters,
+        "event_counts": event_counts,
+        "recent_sessions": recent_sessions,
+        "session_summaries": session_summaries,
     }

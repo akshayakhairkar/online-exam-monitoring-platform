@@ -2,13 +2,17 @@ import asyncio
 import hashlib
 import json
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from unittest.mock import patch
 
+import cv2
 from fastapi import FastAPI
 from cryptography.fernet import Fernet
+import numpy as np
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -19,8 +23,9 @@ from app.models.admin import Admin
 from app.models.candidate import Candidate
 from app.models.alert_evidence import AlertEvidence
 from app.models.monitoring_event import MonitoringEvent
-from app.schemas.ai_report import IntegrityAIReport
+from app.schemas.ai_report import IntegrityAIReport, SessionIntegrityProfile
 from app.routes.auth import router as auth_router
+from app.routes.candidate import router as candidate_router
 from app.routes.exam_session import router as session_router
 from app.routes.monitoring_event import router as monitoring_event_router
 from app.routes.analytics import router as analytics_router
@@ -68,6 +73,7 @@ class ExamMonitoringFlowTests(unittest.TestCase):
             db.commit()
 
         self.app = FastAPI()
+        self.app.include_router(candidate_router)
         self.app.include_router(auth_router)
         self.app.include_router(session_router)
         self.app.include_router(monitoring_event_router)
@@ -169,6 +175,77 @@ class ExamMonitoringFlowTests(unittest.TestCase):
         )
         self.assertEqual(status_code, 200)
         return response["access_token"]
+
+    def test_registration_photo_upload_uses_candidate_browser_image(self):
+        candidate_token = self.login_candidate(
+            "candidate1@example.com",
+            "candidate-one-pass",
+        )
+        other_candidate_token = self.login_candidate(
+            "candidate2@example.com",
+            "candidate-two-pass",
+        )
+        success, encoded_photo = cv2.imencode(
+            ".jpg",
+            np.full((240, 320, 3), 127, dtype=np.uint8),
+        )
+        self.assertTrue(success)
+        boundary = "----ExamGuardRegistrationPhotoTest"
+        multipart_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="photo.jpg"\r\n'
+            "Content-Type: image/jpeg\r\n\r\n"
+        ).encode("ascii") + encoded_photo.tobytes() + (
+            f"\r\n--{boundary}--\r\n"
+        ).encode("ascii")
+        request_options = {
+            "raw_body": multipart_body,
+            "content_type": f"multipart/form-data; boundary={boundary}",
+        }
+
+        with tempfile.TemporaryDirectory() as upload_dir, patch(
+            "app.services.camera.UPLOADS_DIR",
+            Path(upload_dir),
+        ):
+            status_code, _, _ = self.request(
+                "POST",
+                "/candidates/1/capture-photo",
+                token=other_candidate_token,
+                **request_options,
+            )
+            self.assertEqual(status_code, 404)
+
+            status_code, _, response = self.request(
+                "POST",
+                "/candidates/1/capture-photo",
+                token=candidate_token,
+                **request_options,
+            )
+
+            self.assertEqual(status_code, 200)
+            self.assertEqual(response["photo_path"], "candidate_1.jpg")
+            saved_photo = Path(upload_dir) / response["photo_path"]
+            self.assertTrue(saved_photo.is_file())
+            with self.session_factory() as db:
+                candidate = db.query(Candidate).filter(Candidate.id == 1).one()
+                self.assertEqual(candidate.photo_path, str(saved_photo))
+
+            invalid_body = (
+                f"--{boundary}\r\n"
+                'Content-Disposition: form-data; name="file"; filename="photo.jpg"\r\n'
+                "Content-Type: image/jpeg\r\n\r\n"
+                "\xff\xd8\xffnot-an-image\r\n"
+                f"--{boundary}--\r\n"
+            ).encode("latin-1")
+            status_code, _, error = self.request(
+                "POST",
+                "/candidates/1/capture-photo",
+                token=candidate_token,
+                raw_body=invalid_body,
+                content_type=f"multipart/form-data; boundary={boundary}",
+            )
+            self.assertEqual(status_code, 422)
+            self.assertIn("valid image", error["detail"])
 
     def test_candidate_session_event_and_admin_review_flow(self):
         status_code, _, _ = self.request("POST", "/sessions/start")
@@ -361,8 +438,28 @@ class ExamMonitoringFlowTests(unittest.TestCase):
         )
         self.assertEqual(status_code, 200)
         self.assertEqual(analytics["session_count"], 1)
-        self.assertEqual(len(analytics["clusters"]["assignments"]), 1)
-        self.assertTrue(analytics["charts"]["integrity_score_distribution"])
+        self.assertEqual(analytics["submitted_count"], 1)
+        self.assertEqual(len(analytics["recent_sessions"]), 1)
+        self.assertEqual(analytics["recent_sessions"][0]["session_id"], session_id)
+        self.assertIn("cluster_id", analytics["recent_sessions"][0])
+        self.assertEqual(
+            sum(analytics["event_frequency_heatmap"]["session_counts"].values()),
+            1,
+        )
+        self.assertEqual(
+            sum(
+                cluster["session_count"]
+                for cluster in analytics["clusters"]["profiles"]
+            ),
+            1,
+        )
+        self.assertEqual(
+            sum(
+                item["session_count"]
+                for item in analytics["integrity_score_distribution"]
+            ),
+            1,
+        )
 
         status_code, _, _ = self.request("GET", "/admin/ai-demo/Low")
         self.assertEqual(status_code, 401)
@@ -388,6 +485,47 @@ class ExamMonitoringFlowTests(unittest.TestCase):
         self.assertEqual(demo_report["generation_mode"], "ollama")
         self.assertEqual(demo_report["generation_model"], "llama3.2:3b")
         self.assertEqual(demo_report["profile"]["profile_type"], "synthetic_demo")
+
+        session_ai_path = f"/admin/ai-demo/session/{session_id}"
+        status_code, _, _ = self.request("POST", session_ai_path)
+        self.assertEqual(status_code, 401)
+        session_report = IntegrityAIReport(
+            summary="Review the supplied monitoring evidence.",
+            observations=["Four monitoring events were recorded."],
+            limitations=["Face presence is based on sampled checks."],
+            recommended_review="A human reviewer should confirm the context.",
+        )
+        with patch(
+            "app.routes.ai_demo.get_local_ollama_model",
+            return_value="llama3.2:3b",
+        ), patch(
+            "app.routes.ai_demo.generate_session_integrity_report",
+            return_value=session_report,
+        ) as generate_report:
+            status_code, _, actual_report = self.request(
+                "POST",
+                session_ai_path,
+                token=admin_token,
+            )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(actual_report["session_id"], session_id)
+        self.assertEqual(actual_report["generation_mode"], "ollama_local")
+        self.assertEqual(actual_report["profile"]["total_events"], 4)
+        self.assertEqual(actual_report["profile"]["face_presence_ratio"], 0.9)
+        self.assertEqual(actual_report["profile"]["session_status"], "SUBMITTED")
+        sent_profile = generate_report.call_args.args[0]
+        self.assertIsInstance(sent_profile, SessionIntegrityProfile)
+        self.assertNotIn("session_id", sent_profile.model_dump())
+        self.assertNotIn("candidate_id", sent_profile.model_dump())
+
+        with patch("app.routes.ai_demo.get_local_ollama_model") as get_local_model:
+            status_code, _, _ = self.request(
+                "POST",
+                "/admin/ai-demo/session/999",
+                token=admin_token,
+            )
+        self.assertEqual(status_code, 404)
+        get_local_model.assert_not_called()
 
     def test_high_risk_alert_screenshot_and_two_day_retention(self):
         candidate_token = self.login_candidate(

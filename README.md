@@ -60,31 +60,42 @@ proof of misconduct.
 ## Module 3.2: Platform analytics
 
 Admins can load `/admin/analytics` from the admin dashboard. It summarizes
-started sessions with an integrity-score distribution chart, an event-frequency
-heatmap showing average event counts by risk label, risk-cohort summaries, and
-K-Means session clusters. Clustering uses standardized event counts, face
-presence ratio, and integrity score, with a fixed random seed for repeatable
-results. Sessions without face samples use the median available face ratio for
-clustering (or 0.5 when the dataset has no ratios); their integrity score still
-receives no face-presence penalty. Cohorts are grouped by Low, Medium, and High
-risk labels, not by candidate demographics. Chart images are generated on
-request and returned to the admin dashboard; no chart files are stored.
+started sessions with key totals, a 14-day session-start trend, status counts,
+integrity-indicator score ranges, monitoring-event totals, and the ten most
+recent sessions. Recent-session links open the report lookup with the session
+ID prefilled. The event-frequency heatmap compares average event counts across
+the score-derived Low, Medium, and High tiers. Since these tiers are based on
+the same event and face-presence signals, the heatmap is descriptive rather
+than independent evidence.
 
-## Ollama synthetic report demo
+The K-means view groups sessions by standardized monitoring-event counts and
+face-presence ratios, then summarizes each group for exploration. It forms up
+to three groups and uses the median observed face-presence ratio when a session
+has no face samples (or 0.5 when all ratios are missing). Group numbers are
+arbitrary, are not risk labels, and must not be used by themselves to infer
+misconduct.
+Integrity indicators are rule-based decision-support signals for human review,
+not proof of misconduct. Analytics are returned as compact JSON; charts are
+rendered by the frontend without generating image files.
 
-Admins can choose a generated Low, Medium, or High profile in the dashboard to
-request a report from Ollama. The backend uses Ollama's local HTTP API at
-`http://127.0.0.1:11434` by default; set `OLLAMA_BASE_URL` to use another
-Ollama host and optionally set `OLLAMA_MODEL` to select a specific installed
-model. Without `OLLAMA_MODEL`, the backend selects an installed local model and
-does not automatically use `:cloud` models. If no local model is installed,
-the report endpoint returns an actionable configuration error. For example,
-install a small local model with `ollama pull llama3.2:3b`.
+## Ollama AI integrity reports
 
-Only generated synthetic metrics are sent to the selected model; real candidate
-session logs and scores are never included. If an Ollama cloud model is
-explicitly selected, its report request is processed by Ollama Cloud. No
-external AI API key is used by this feature.
+Admins can generate an advisory report for a started session by entering its
+session ID. The backend derives event counts, score penalties, integrity score,
+risk label, and sampled face-presence metrics from stored monitoring records.
+Only this minimized summary is sent to Ollama; candidate name, email, session
+ID, images, and event timestamps are excluded. Session reports require a local
+Ollama endpoint (`localhost`, `127.0.0.1`, or `::1`) and an installed local
+model. Set `OLLAMA_BASE_URL` and `OLLAMA_MODEL` only to local Ollama settings
+for this workflow. If no model is configured, an installed local model is
+selected automatically. Install one, for example, with
+`ollama pull llama3.2:3b`.
+
+The synthetic Low, Medium, and High scenarios remain available for demos.
+Synthetic profiles may use an Ollama Cloud model if explicitly configured;
+real session reports reject cloud models and non-loopback endpoints. Reports
+are schema-validated and advisory only, not proof of misconduct or automated
+disciplinary decisions.
 
 ## Module 3.3: High-risk alerts and screenshot evidence
 

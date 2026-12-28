@@ -21,29 +21,40 @@ router = APIRouter(
 @router.get("/analytics")
 def get_platform_analytics(db: Session = Depends(get_db)):
     sessions = (
-        db.query(ExamSession)
+        db.query(
+            ExamSession.id,
+            ExamSession.status,
+            ExamSession.start_time,
+        )
         .filter(ExamSession.start_time.isnot(None))
         .order_by(ExamSession.id)
         .all()
     )
-    event_counts = (
-        db.query(
-            MonitoringEvent.session_id,
-            MonitoringEvent.event_type,
-            func.count(MonitoringEvent.id),
+    session_ids = [session_id for session_id, _, _ in sessions]
+    if session_ids:
+        event_counts = (
+            db.query(
+                MonitoringEvent.session_id,
+                MonitoringEvent.event_type,
+                func.count(MonitoringEvent.id),
+            )
+            .filter(MonitoringEvent.session_id.in_(session_ids))
+            .group_by(MonitoringEvent.session_id, MonitoringEvent.event_type)
+            .all()
         )
-        .group_by(MonitoringEvent.session_id, MonitoringEvent.event_type)
-        .all()
-    )
-    face_metrics = (
-        db.query(
-            SessionFaceMetric.session_id,
-            func.sum(SessionFaceMetric.total_samples),
-            func.sum(SessionFaceMetric.face_present_samples),
+        face_metrics = (
+            db.query(
+                SessionFaceMetric.session_id,
+                func.sum(SessionFaceMetric.total_samples),
+                func.sum(SessionFaceMetric.face_present_samples),
+            )
+            .filter(SessionFaceMetric.session_id.in_(session_ids))
+            .group_by(SessionFaceMetric.session_id)
+            .all()
         )
-        .group_by(SessionFaceMetric.session_id)
-        .all()
-    )
+    else:
+        event_counts = []
+        face_metrics = []
 
     events_by_session = {}
     for session_id, event_type, count in event_counts:
@@ -58,21 +69,27 @@ def get_platform_analytics(db: Session = Depends(get_db)):
         )
 
     rows = []
-    for session in sessions:
-        row = {
-            "session_id": session.id,
-            "face_presence_ratio": face_by_session.get(session.id),
+    for session_id, status, start_time in sessions:
+        counts = events_by_session.get(session_id, {})
+        event_counts_for_session = {
+            event_type: counts.get(event_type, 0)
+            for event_type in EVENT_PENALTIES
         }
-        row.update(
-            {
-                event_type: events_by_session.get(session.id, {}).get(event_type, 0)
-                for event_type in EVENT_PENALTIES
-            }
-        )
+        row = {
+            "session_id": session_id,
+            "status": status,
+            "start_time": start_time,
+            "total_events": sum(event_counts_for_session.values()),
+            "face_presence_ratio": face_by_session.get(session_id),
+            **event_counts_for_session,
+        }
         rows.append(row)
 
     columns = [
         "session_id",
+        "status",
+        "start_time",
+        "total_events",
         "face_presence_ratio",
         *EVENT_PENALTIES,
     ]

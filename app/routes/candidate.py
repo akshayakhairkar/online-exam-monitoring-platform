@@ -1,14 +1,16 @@
 
 from typing import cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.database.database import get_db
 from app.models.candidate import Candidate
 from app.schemas.candidate import CandidateCreate
 from app.core.security import create_access_token, get_current_candidate_id, hash_password
-from app.services.camera import capture_registration_photo
+from app.services.camera import save_registration_photo
+
+MAX_REGISTRATION_PHOTO_BYTES = 2 * 1024 * 1024
 
 router = APIRouter(
     prefix="/candidates",
@@ -59,8 +61,9 @@ def register_candidate(
 
 
 @router.post("/{candidate_id}/capture-photo")
-def capture_candidate_photo(
+async def capture_candidate_photo(
     candidate_id: int,
+    file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_candidate_id: int = Depends(get_current_candidate_id),
 ):
@@ -78,16 +81,35 @@ def capture_candidate_photo(
             detail="Candidate not found"
         )
 
-    # 2. Trigger OpenCV camera capture
-    photo_path = capture_registration_photo(candidate_id)
-
-    if not photo_path:
+    if file.content_type != "image/jpeg":
+        await file.close()
         raise HTTPException(
-            status_code=400,
-            detail="Photo capture was cancelled by the user."
+            status_code=415,
+            detail="Registration photo must be a JPEG image.",
         )
 
-    # 3. Update candidate's photo_path in the database
+    try:
+        image_bytes = await file.read(MAX_REGISTRATION_PHOTO_BYTES + 1)
+    finally:
+        await file.close()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Registration photo is empty.")
+    if len(image_bytes) > MAX_REGISTRATION_PHOTO_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Registration photo exceeds 2 MB.",
+        )
+    if not image_bytes.startswith(b"\xff\xd8\xff"):
+        raise HTTPException(
+            status_code=415,
+            detail="Image content does not match the declared file type.",
+        )
+
+    try:
+        photo_path = save_registration_photo(candidate_id, image_bytes)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
     candidate.photo_path = photo_path
     db.commit()
     db.refresh(candidate)
@@ -95,5 +117,5 @@ def capture_candidate_photo(
     return {
         "message": "Candidate photo captured successfully",
         "candidate_id": candidate.id,
-        "photo_path": candidate.photo_path
+        "photo_path": candidate.photo_path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1],
     }

@@ -1,628 +1,536 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import API from '../api/axios';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { getPlatformAnalytics } from '../api/examGuardApi';
+import Alert from '../components/Alert';
+import PortalLayout from '../components/PortalLayout';
+import StatusBadge from '../components/StatusBadge';
+import { getApiErrorMessage } from '../utils/apiError';
+import { downloadFile, toCsv } from '../utils/exportFiles';
 import formatDateTime from '../utils/formatDateTime';
 
 const EVENT_LABELS = {
-    TAB_HIDDEN: 'Exam tab hidden',
-    WINDOW_BLUR: 'Exam window lost focus',
-    FACE_MISSING: 'No face detected for 8+ seconds',
+    TAB_HIDDEN: 'Tab hidden',
+    WINDOW_BLUR: 'Window lost focus',
+    FACE_MISSING: 'Face missing',
     CAMERA_UNAVAILABLE: 'Camera unavailable',
 };
 
-const downloadFile = (content, filename, contentType) => {
-    const url = URL.createObjectURL(new Blob([content], { type: contentType }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-};
+function formatCount(value) {
+    return Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString() : '—';
+}
 
-const csvCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+function formatScore(value) {
+    return typeof value === 'number' && Number.isFinite(value)
+        ? `${value.toFixed(1)} / 100`
+        : '—';
+}
+
+function formatFacePresence(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+        ? `${(value * 100).toFixed(1)}%`
+        : 'Not recorded';
+}
+
+function formatTrendDate(value) {
+    const date = new Date(`${value}T00:00:00Z`);
+    return Number.isNaN(date.getTime())
+        ? value
+        : new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' }).format(date);
+}
+
+function AnalyticsChart({ title, description, data, vertical = false }) {
+    const maximum = Math.max(1, ...data.map((item) => item.value));
+
+    return (
+        <section className="surface-card analytics-chart-card" aria-label={title}>
+            <div className="analytics-chart-card__heading">
+                <h3>{title}</h3>
+                <p>{description}</p>
+            </div>
+            {data.length === 0 ? (
+                <p className="analytics-summary-empty">No data to display.</p>
+            ) : (
+                <ul className={`analytics-bars${vertical ? ' analytics-bars--vertical' : ''}`}>
+                    {data.map(({ label, value, fullLabel }) => (
+                        <li key={label} title={fullLabel || label}>
+                            {vertical ? (
+                                <>
+                                    <strong>{formatCount(value)}</strong>
+                                    <div
+                                        className="analytics-bar-track analytics-bar-track--vertical"
+                                        role="progressbar"
+                                        aria-label={`${fullLabel || label}: ${value} sessions`}
+                                        aria-valuemin="0"
+                                        aria-valuemax={maximum}
+                                        aria-valuenow={value}
+                                    >
+                                        <span style={{ height: `${(value / maximum) * 100}%` }} />
+                                    </div>
+                                    <span className="analytics-bar-label">{label}</span>
+                                </>
+                            ) : (
+                                <>
+                                    <div className="analytics-bar-heading">
+                                        <span>{label}</span>
+                                        <strong>{formatCount(value)}</strong>
+                                    </div>
+                                    <div
+                                        className="analytics-bar-track"
+                                        role="progressbar"
+                                        aria-label={`${label}: ${value}`}
+                                        aria-valuemin="0"
+                                        aria-valuemax={maximum}
+                                        aria-valuenow={value}
+                                    >
+                                        <span style={{ width: `${(value / maximum) * 100}%` }} />
+                                    </div>
+                                </>
+                            )}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </section>
+    );
+}
+
+function isValidCount(value) {
+    return Number.isSafeInteger(value) && value >= 0;
+}
+
+function heatColor(value, maximum) {
+    const intensity = maximum > 0 ? Math.min(value / maximum, 1) : 0;
+    const pale = [237, 246, 244];
+    const strong = [32, 117, 101];
+    const color = pale.map((channel, index) => (
+        Math.round(channel + (strong[index] - channel) * intensity)
+    ));
+    return {
+        backgroundColor: `rgb(${color.join(', ')})`,
+        color: intensity > 0.58 ? '#fff' : '#29423d',
+    };
+}
+
+function EventFrequencyHeatmap({ heatmap }) {
+    const eventTypes = Array.isArray(heatmap?.event_types) ? heatmap.event_types : [];
+    const riskLevels = Array.isArray(heatmap?.risk_levels) ? heatmap.risk_levels : [];
+    const values = Array.isArray(heatmap?.average_counts) ? heatmap.average_counts : [];
+    const sessionCounts = heatmap?.session_counts || {};
+    const availableValues = values.flat().filter(
+        (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0,
+    );
+    const maximum = Math.max(0, ...availableValues);
+
+    return (
+        <section className="surface-card analytics-heatmap" aria-labelledby="analytics-heatmap-heading">
+            <div className="report-section-heading">
+                <div>
+                    <span className="eyebrow">EVENT PATTERNS</span>
+                    <h2 id="analytics-heatmap-heading">Event frequency heatmap</h2>
+                </div>
+            </div>
+            <p className="analytics-explainer">
+                Compare average monitoring-event counts per session across score-derived risk tiers.
+                Because the tiers use these same signals, this view is descriptive—not independent evidence.
+            </p>
+            {eventTypes.length === 0 || riskLevels.length === 0 ? (
+                <p className="analytics-summary-empty">Heatmap data is not available.</p>
+            ) : (
+                <>
+                    <div className="table-scroll">
+                        <table className="analytics-heatmap-table">
+                            <caption>Average count of each event type per session</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Event type</th>
+                                    {riskLevels.map((risk) => (
+                                        <th scope="col" key={risk}>
+                                            <span>{risk}</span>
+                                            <small>
+                                                n={formatCount(sessionCounts[risk])}
+                                            </small>
+                                        </th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {eventTypes.map((eventType, rowIndex) => (
+                                    <tr key={eventType}>
+                                        <th scope="row">
+                                            {EVENT_LABELS[eventType] || eventType.replace(/_/g, ' ')}
+                                        </th>
+                                        {riskLevels.map((risk, columnIndex) => {
+                                            const value = values[rowIndex]?.[columnIndex];
+                                            const cohortCount = sessionCounts[risk];
+                                            const validValue = (
+                                                typeof value === 'number'
+                                                && Number.isFinite(value)
+                                                && value >= 0
+                                            );
+                                            return (
+                                                <td
+                                                    key={risk}
+                                                    style={validValue ? heatColor(value, maximum) : undefined}
+                                                    title={cohortCount > 0 && validValue
+                                                        ? `${value.toFixed(2)} average events per session`
+                                                        : 'No sessions in this tier'}
+                                                >
+                                                    {cohortCount > 0 && validValue ? value.toFixed(2) : '—'}
+                                                </td>
+                                            );
+                                        })}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div className="analytics-heatmap-legend" aria-label="Heatmap scale">
+                        <span>Lower average</span>
+                        <span className="analytics-heatmap-legend__scale" aria-hidden="true" />
+                        <span>Higher average</span>
+                    </div>
+                </>
+            )}
+        </section>
+    );
+}
+
+function ClusterProfiles({ clusters }) {
+    const profiles = Array.isArray(clusters?.profiles) ? clusters.profiles : [];
+
+    return (
+        <section className="analytics-clusters" aria-labelledby="analytics-clusters-heading">
+            <div className="report-section-heading">
+                <div>
+                    <span className="eyebrow">EXPLORATORY GROUPING</span>
+                    <h2 id="analytics-clusters-heading">K-means session clusters</h2>
+                </div>
+            </div>
+            <p className="analytics-explainer">
+                Groups sessions with similar monitoring-event counts and face-presence ratios.
+                It finds up to three patterns; use the profiles to spot recurring behavior, not to infer misconduct.
+                Cluster numbers are arbitrary and are not risk labels.
+            </p>
+            <p className="analytics-cluster-method">
+                Features are standardized before clustering. Missing face-presence values were median-imputed
+                (0.5 if all values are missing) for
+                {` ${formatCount(clusters?.imputed_face_presence_count)}`} session(s).
+            </p>
+            {profiles.length === 0 ? (
+                <p className="analytics-summary-empty">Not enough session data to form clusters.</p>
+            ) : (
+                <div className="analytics-cluster-grid">
+                    {profiles.map((profile) => {
+                        const averageEvents = profile.average_event_counts
+                            && typeof profile.average_event_counts === 'object'
+                            ? Object.entries(profile.average_event_counts)
+                            : [];
+                        return (
+                            <article className="surface-card analytics-cluster-card" key={profile.cluster_id}>
+                                <div className="analytics-cluster-card__heading">
+                                    <h3>Cluster {profile.cluster_id + 1}</h3>
+                                    <strong>{formatCount(profile.session_count)} sessions</strong>
+                                </div>
+                                <dl className="analytics-cluster-metrics">
+                                    <div>
+                                        <dt>Average integrity indicator</dt>
+                                        <dd>{formatScore(profile.average_integrity_score)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Average face presence</dt>
+                                        <dd>{formatFacePresence(profile.average_face_presence_ratio)}</dd>
+                                    </div>
+                                </dl>
+                                <h4>Average events per session</h4>
+                                <ul className="analytics-cluster-events">
+                                    {averageEvents.map(([eventType, count]) => (
+                                        <li key={eventType}>
+                                            <span>{EVENT_LABELS[eventType] || eventType.replace(/_/g, ' ')}</span>
+                                            <strong>
+                                                {typeof count === 'number' && Number.isFinite(count)
+                                                    ? count.toFixed(2)
+                                                    : '—'}
+                                            </strong>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </article>
+                        );
+                    })}
+                </div>
+            )}
+        </section>
+    );
+}
 
 export default function AdminDashboard() {
-    const [sessionId, setSessionId] = useState('');
-    const [report, setReport] = useState(null);
-    const [message, setMessage] = useState('');
-    const [loading, setLoading] = useState(false);
     const [analytics, setAnalytics] = useState(null);
-    const [analyticsMessage, setAnalyticsMessage] = useState('');
-    const [analyticsLoading, setAnalyticsLoading] = useState(false);
-    const [aiScenario, setAiScenario] = useState('Low');
-    const [aiDemo, setAiDemo] = useState(null);
-    const [aiDemoMessage, setAiDemoMessage] = useState('');
-    const [aiDemoLoading, setAiDemoLoading] = useState(false);
-    const [alerts, setAlerts] = useState([]);
-    const [alertsMessage, setAlertsMessage] = useState('');
-    const [alertsLoading, setAlertsLoading] = useState(true);
-    const [evidenceUrl, setEvidenceUrl] = useState('');
-    const [activeSection, setActiveSection] = useState('reports');
-    const navigate = useNavigate();
-    const sections = [
-        { id: 'reports', label: 'Session reports' },
-        { id: 'analytics', label: 'Analytics' },
-        { id: 'alerts', label: 'High-risk alerts' },
-        { id: 'ai-demo', label: 'Synthetic report demo' },
-    ];
-
-    useEffect(() => {
-        if (!localStorage.getItem('token') || localStorage.getItem('role') !== 'admin') {
-            navigate('/admin-login', { replace: true });
-        }
-    }, [navigate]);
-
-    const loadAlerts = useCallback(async () => {
-        setAlertsMessage('');
-        setAlertsLoading(true);
-        try {
-            const response = await API.get('/admin/alerts');
-            setAlerts(response.data);
-        } catch (error) {
-            setAlertsMessage(
-                error.response?.data?.detail || 'Could not load integrity alerts.'
-            );
-        } finally {
-            setAlertsLoading(false);
-        }
-    }, []);
+    const [analyticsError, setAnalyticsError] = useState('');
+    const [analyticsLoading, setAnalyticsLoading] = useState(true);
 
     useEffect(() => {
         let active = true;
-        API.get('/admin/alerts')
-            .then((response) => {
-                if (active) setAlerts(response.data);
-            })
-            .catch((error) => {
+
+        async function loadAnalytics() {
+            try {
+                const { data } = await getPlatformAnalytics();
+                if (active) setAnalytics(data);
+            } catch (requestError) {
                 if (active) {
-                    setAlertsMessage(
-                        error.response?.data?.detail || 'Could not load integrity alerts.'
+                    setAnalyticsError(
+                        getApiErrorMessage(requestError, 'Could not load platform analytics.'),
                     );
                 }
-            })
-            .finally(() => {
-                if (active) setAlertsLoading(false);
-            });
+            } finally {
+                if (active) setAnalyticsLoading(false);
+            }
+        }
+
+        void loadAnalytics();
         return () => {
             active = false;
         };
     }, []);
 
-    useEffect(() => () => {
-        if (evidenceUrl) URL.revokeObjectURL(evidenceUrl);
-    }, [evidenceUrl]);
+    const trend = Array.isArray(analytics?.sessions_over_time)
+        ? analytics.sessions_over_time
+            .filter((item) => typeof item?.date === 'string' && isValidCount(item.session_count))
+            .map((item) => ({
+                label: formatTrendDate(item.date),
+                fullLabel: item.date,
+                value: item.session_count,
+            }))
+        : [];
+    const statuses = Array.isArray(analytics?.session_status_distribution)
+        ? analytics.session_status_distribution
+            .filter((item) => typeof item?.status === 'string' && isValidCount(item.session_count))
+            .map((item) => ({
+                label: item.status.replace(/_/g, ' '),
+                value: item.session_count,
+            }))
+        : [];
+    const scoreDistribution = Array.isArray(analytics?.integrity_score_distribution)
+        ? analytics.integrity_score_distribution
+            .filter((item) => typeof item?.bucket === 'string' && isValidCount(item.session_count))
+            .map((item) => ({
+                label: item.bucket,
+                value: item.session_count,
+            }))
+        : [];
+    const eventCounts = Array.isArray(analytics?.event_counts)
+        ? analytics.event_counts
+            .filter((item) => typeof item?.event_type === 'string' && isValidCount(item.count))
+            .map((item) => ({
+                label: EVENT_LABELS[item.event_type] || item.event_type.replace(/_/g, ' '),
+                value: item.count,
+            }))
+        : [];
+    const recentSessions = Array.isArray(analytics?.recent_sessions)
+        ? analytics.recent_sessions.filter((session) => (
+            Number.isSafeInteger(session?.session_id)
+            && typeof session.status === 'string'
+        ))
+        : [];
 
-    const updateAlertStatus = async (alertId, status) => {
-        setAlertsMessage('');
-        try {
-            const response = await API.patch(`/admin/alerts/${alertId}`, { status });
-            setAlerts((current) => current.map((alert) => (
-                alert.id === alertId ? response.data : alert
-            )));
-        } catch (error) {
-            setAlertsMessage(
-                error.response?.data?.detail || 'Could not update the alert status.'
-            );
-        }
-    };
+    function downloadAnalyticsJson() {
+        if (!analytics) return;
+        downloadFile(
+            JSON.stringify(analytics, null, 2),
+            'examguard-analytics.json',
+            'application/json',
+        );
+    }
 
-    const showEvidence = async (alertId) => {
-        setAlertsMessage('');
-        try {
-            const response = await API.get(
-                `/admin/alerts/${alertId}/evidence`,
-                { responseType: 'blob' }
-            );
-            setEvidenceUrl((current) => {
-                if (current) URL.revokeObjectURL(current);
-                return URL.createObjectURL(response.data);
-            });
-        } catch (error) {
-            setAlertsMessage(
-                error.response?.data?.detail || 'Could not load screenshot evidence.'
-            );
-        }
-    };
-
-    const fetchReport = async (targetSessionId) => {
-        setMessage('');
-        setLoading(true);
-
-        try {
-            const response = await API.get(`/sessions/${targetSessionId}/report`);
-            setReport(response.data);
-            if (response.data.total_events === 0) {
-                setMessage('No events have been recorded for this session.');
-            }
-        } catch (error) {
-            setMessage(error.response?.data?.detail || 'Could not load the session report.');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const loadReport = (event) => {
-        event.preventDefault();
-        setReport(null);
-        void fetchReport(sessionId);
-    };
-
-    const refreshReport = () => {
-        if (report) {
-            void fetchReport(report.session_id);
-        }
-    };
-
-    const loadAnalytics = async () => {
-        setAnalyticsMessage('');
-        setAnalyticsLoading(true);
-        try {
-            const response = await API.get('/admin/analytics');
-            setAnalytics(response.data);
-        } catch (error) {
-            setAnalyticsMessage(
-                error.response?.data?.detail || 'Could not load platform analytics.'
-            );
-        } finally {
-            setAnalyticsLoading(false);
-        }
-    };
-
-    const generateAiDemo = async () => {
-        setAiDemoMessage('');
-        setAiDemoLoading(true);
-        try {
-            const response = await API.get(
-                `/admin/ai-demo/${encodeURIComponent(aiScenario)}`
-            );
-            setAiDemo(response.data);
-        } catch (error) {
-            setAiDemoMessage(
-                error.response?.data?.detail || 'Could not generate the synthetic AI report.'
-            );
-        } finally {
-            setAiDemoLoading(false);
-        }
-    };
-
-    const downloadCsv = () => {
+    function downloadAnalyticsCsv() {
+        if (!analytics) return;
+        const sessions = analytics.session_summaries || [];
+        const eventTypes = Object.keys(sessions[0]?.event_counts || {});
         const rows = [
-            ['Session ID', report.session_id],
-            ['Session status', report.session_status],
-            ['Started at (IST)', formatDateTime(report.start_time) || ''],
-            ['Ended at (IST)', formatDateTime(report.end_time) || ''],
-            ['Total events', report.total_events],
-            ['Integrity indicator', report.integrity_score],
-            ['Risk label', report.risk_label],
-            ['Face presence ratio', report.face_presence_ratio ?? 'Not available'],
-            ['Face presence penalty', report.face_presence_penalty],
-            [],
-            ['Event type', 'Count', 'Score penalty'],
-            ...Object.entries(report.event_counts).map(([eventType, count]) => [
-                eventType,
-                count,
-                report.score_penalties[eventType] ?? 0,
-            ]),
-            [],
-            ['Event', 'Event type', 'Recorded at (IST)'],
-            ...report.events.map((item) => [
-                EVENT_LABELS[item.event_type] || item.event_type,
-                item.event_type,
-                formatDateTime(item.occurred_at),
+            [
+                'Session ID',
+                'Status',
+                'Started at',
+                'Integrity score',
+                'Risk label',
+                'Total events',
+                'Face presence ratio',
+                'Cluster ID',
+                ...eventTypes,
+            ],
+            ...sessions.map((session) => [
+                session.session_id,
+                session.status,
+                session.start_time,
+                session.integrity_score,
+                session.risk_label,
+                session.total_events,
+                session.face_presence_ratio ?? '',
+                session.cluster_id,
+                ...eventTypes.map((eventType) => session.event_counts[eventType] ?? 0),
             ]),
         ];
-        const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
-        downloadFile(
-            `\uFEFF${csv}`,
-            `session-${report.session_id}-report.csv`,
-            'text/csv;charset=utf-8'
-        );
-    };
-
-    const downloadJson = () => {
-        downloadFile(
-            JSON.stringify(report, null, 2),
-            `session-${report.session_id}-report.json`,
-            'application/json'
-        );
-    };
-
-    const logout = () => {
-        localStorage.removeItem('token');
-        localStorage.removeItem('role');
-        navigate('/admin-login', { replace: true });
-    };
+        downloadFile(toCsv(rows), 'examguard-session-analytics.csv', 'text/csv;charset=utf-8');
+    }
 
     return (
-        <main className="admin-page" style={styles.container}>
-            <header className="admin-header" style={styles.header}>
-                <h1>Session Integrity Reports</h1>
-                <div className="admin-header-actions" style={styles.headerActions}>
-                    <button type="button" onClick={logout} style={styles.button}>
-                        Logout
-                    </button>
+        <PortalLayout
+            area="admin"
+            title="Platform Overview"
+            description="A clear overview of exam activity and monitoring signals."
+        >
+            <section className="platform-analytics-overview" aria-labelledby="platform-analytics-heading">
+                <div className="report-section-heading">
+                    <div>
+                        <span className="eyebrow">PLATFORM OVERVIEW</span>
+                        <h2 id="platform-analytics-heading">Analytics summary</h2>
+                    </div>
+                    {!analyticsLoading && analytics && (
+                        <div className="download-actions">
+                            <button
+                                className="button button--outline button--small"
+                                type="button"
+                                onClick={downloadAnalyticsCsv}
+                            >
+                                Export sessions CSV
+                            </button>
+                            <button
+                                className="button button--outline button--small"
+                                type="button"
+                                onClick={downloadAnalyticsJson}
+                            >
+                                Export analytics JSON
+                            </button>
+                        </div>
+                    )}
                 </div>
-            </header>
 
-            <nav className="admin-tabs" role="tablist" aria-label="Admin dashboard sections">
-                {sections.map((section) => (
-                    <button
-                        key={section.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={activeSection === section.id}
-                        className={activeSection === section.id ? 'admin-tab active' : 'admin-tab'}
-                        onClick={() => {
-                            setActiveSection(section.id);
-                            if (section.id === 'analytics' && !analytics) {
-                                void loadAnalytics();
-                            }
-                        }}
-                    >
-                        {section.label}
-                    </button>
-                ))}
-            </nav>
-
-            {activeSection === 'analytics' && <section
-                className="dashboard-panel"
-                role="tabpanel"
-                aria-label="Platform analytics"
-                style={styles.analyticsSection}
-            >
-                <h2>Platform analytics</h2>
-                {analyticsLoading && <p role="status">Loading platform analytics...</p>}
-                {analyticsMessage && <p role="alert">{analyticsMessage}</p>}
-                {analytics && (
+                {analyticsLoading && (
+                    <section className="surface-card report-loading">
+                        <span className="spinner spinner--dark" /> Loading platform analytics…
+                    </section>
+                )}
+                {!analyticsLoading && analyticsError && <Alert>{analyticsError}</Alert>}
+                {!analyticsLoading && !analyticsError && analytics && (
                     <>
-                        <p>Analyzed sessions: {analytics.session_count}</p>
-                        <div style={styles.analyticsCharts}>
-                            <img
-                                alt="Integrity score distribution chart"
-                                src={`data:image/png;base64,${analytics.charts.integrity_score_distribution}`}
-                                style={styles.analyticsChart}
+                        <div className="report-score-grid analytics-summary-grid" aria-label="Key exam metrics">
+                            <article className="surface-card score-card score-card--events">
+                                <span className="eyebrow">STARTED SESSIONS</span>
+                                <strong className="report-total-event-count">
+                                    {formatCount(analytics.session_count)}
+                                </strong>
+                            </article>
+                            <article className="surface-card score-card score-card--events">
+                                <span className="eyebrow">SUBMITTED SESSIONS</span>
+                                <strong className="report-total-event-count">
+                                    {formatCount(analytics.submitted_count)}
+                                </strong>
+                            </article>
+                            <article className="surface-card score-card score-card--events">
+                                <span className="eyebrow">AVERAGE INTEGRITY INDICATOR</span>
+                                <strong className="report-total-event-count">
+                                    {formatScore(analytics.average_integrity_score)}
+                                </strong>
+                            </article>
+                            <article className="surface-card score-card score-card--events analytics-review-card">
+                                <span className="eyebrow">AT OR BELOW 60 — REVIEW SIGNAL</span>
+                                <strong className="report-total-event-count">
+                                    {formatCount(analytics.review_count)}
+                                </strong>
+                            </article>
+                        </div>
+
+                        {analytics.session_count === 0 && (
+                            <Alert tone="info" role="status">
+                                No started exam sessions are available yet. Analytics will appear here once a session begins.
+                            </Alert>
+                        )}
+
+                        <div className="analytics-chart-grid">
+                            <AnalyticsChart
+                                title="Sessions started — last 14 days"
+                                description="Daily count of sessions that began in the selected window."
+                                data={trend}
+                                vertical
                             />
-                            <img
-                                alt="Average event frequency heatmap by risk level"
-                                src={`data:image/png;base64,${analytics.charts.event_frequency_heatmap}`}
-                                style={styles.analyticsChart}
+                            <AnalyticsChart
+                                title="Session status"
+                                description="Started sessions grouped by their current status."
+                                data={statuses}
+                            />
+                            <AnalyticsChart
+                                title="Integrity indicator distribution"
+                                description="Sessions grouped by the score range calculated from recorded events and face presence."
+                                data={scoreDistribution}
+                            />
+                            <AnalyticsChart
+                                title="Monitoring events by type"
+                                description="Total recorded monitoring events across started sessions."
+                                data={eventCounts}
                             />
                         </div>
 
-                        <h3>Risk cohort profiles</h3>
-                        {analytics.risk_cohorts.length > 0 ? (
-                            <ul>
-                                {analytics.risk_cohorts.map((cohort) => (
-                                    <li key={cohort.risk_label}>
-                                        {cohort.risk_label}: {cohort.session_count} sessions,
-                                        average score {cohort.average_integrity_score},
-                                        average face presence {cohort.average_face_presence_ratio === null
-                                            ? 'unavailable'
-                                            : `${Math.round(cohort.average_face_presence_ratio * 100)}%`}
-                                    </li>
-                                ))}
-                            </ul>
-                        ) : (
-                            <p>No started exam sessions are available for analysis.</p>
-                        )}
+                        <div className="analytics-exploratory-grid">
+                            <EventFrequencyHeatmap heatmap={analytics.event_frequency_heatmap} />
+                            <ClusterProfiles clusters={analytics.clusters} />
+                        </div>
 
-                        <h3>K-Means session clusters</h3>
-                        {analytics.clusters.profiles.length > 0 ? (
-                            <ul>
-                                {analytics.clusters.profiles.map((cluster) => (
-                                    <li key={cluster.cluster_id}>
-                                        Cluster {cluster.cluster_id}: {cluster.session_count} sessions,
-                                        average score {cluster.average_integrity_score},
-                                        risk counts {JSON.stringify(cluster.risk_counts)}
-                                    </li>
-                                ))}
-                            </ul>
-                        ) : (
-                            <p>No sessions are available to cluster.</p>
-                        )}
+                        <section className="surface-card analytics-recent-sessions" aria-labelledby="recent-sessions-heading">
+                            <div className="report-section-heading">
+                                <div>
+                                    <span className="eyebrow">LATEST ACTIVITY</span>
+                                    <h2 id="recent-sessions-heading">Recent sessions</h2>
+                                </div>
+                            </div>
+                            {recentSessions.length === 0 ? (
+                                <p className="analytics-summary-empty">No recent sessions to show.</p>
+                            ) : (
+                                <div className="table-scroll">
+                                    <table className="report-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Session</th>
+                                                <th>Status</th>
+                                                <th>Started</th>
+                                                <th>Integrity indicator</th>
+                                                <th>Events</th>
+                                                <th>Pattern</th>
+                                                <th>Report</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {recentSessions.map((session) => (
+                                                <tr key={session.session_id}>
+                                                    <td>#{session.session_id}</td>
+                                                    <td><StatusBadge status={session.status} /></td>
+                                                    <td>{formatDateTime(session.start_time)}</td>
+                                                    <td>{formatScore(session.integrity_score)}</td>
+                                                    <td>{formatCount(session.total_events)}</td>
+                                                    <td>
+                                                        {Number.isSafeInteger(session.cluster_id)
+                                                            ? `Cluster ${session.cluster_id + 1}`
+                                                            : '—'}
+                                                    </td>
+                                                    <td>
+                                                        <Link
+                                                            className="analytics-report-link"
+                                                            to={`/admin/reports?session_id=${session.session_id}`}
+                                                        >
+                                                            Open report
+                                                        </Link>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </section>
+                        <p className="analytics-disclaimer">
+                            Integrity indicators are decision-support signals for human review, not proof of misconduct.
+                        </p>
                     </>
                 )}
-            </section>}
-
-            {activeSection === 'ai-demo' && <section
-                className="dashboard-panel"
-                role="tabpanel"
-                aria-label="Synthetic AI report demo"
-                style={styles.analyticsSection}
-            >
-                <h2>Ollama synthetic report</h2>
-                <p>
-                    Reports use generated profiles only. Real candidate session
-                    data is never sent to the model.
-                </p>
-                <div style={styles.form}>
-                    <label htmlFor="ai-risk-scenario">Synthetic risk scenario</label>
-                    <select
-                        id="ai-risk-scenario"
-                        value={aiScenario}
-                        onChange={(event) => setAiScenario(event.target.value)}
-                        style={styles.input}
-                    >
-                        <option value="Low">Low</option>
-                        <option value="Medium">Medium</option>
-                        <option value="High">High</option>
-                    </select>
-                    <button
-                        type="button"
-                        onClick={generateAiDemo}
-                        disabled={aiDemoLoading}
-                        style={styles.button}
-                    >
-                        {aiDemoLoading ? 'Generating...' : 'Generate synthetic report'}
-                    </button>
-                </div>
-                {aiDemoMessage && <p role="alert">{aiDemoMessage}</p>}
-                {aiDemo && (
-                    <div>
-                        <p className="report-source">
-                            Generated by Ollama using {aiDemo.generation_model}
-                        </p>
-                        {aiDemo.generation_model.includes(':cloud') && (
-                            <p role="note">
-                                This is an Ollama cloud model. The generated synthetic
-                                profile is sent to Ollama Cloud; use a local Ollama model
-                                to keep inference on this computer.
-                            </p>
-                        )}
-                        <p>
-                            Profile: {aiDemo.profile.risk_label} risk,
-                            score {aiDemo.profile.integrity_score}/100,
-                            face presence {Math.round(aiDemo.profile.face_presence_ratio * 100)}%
-                        </p>
-                        <h3>{aiDemo.report.summary}</h3>
-                        <h4>Observations</h4>
-                        <ul>
-                            {aiDemo.report.observations.map((observation, index) => (
-                                <li key={`${index}-${observation}`}>{observation}</li>
-                            ))}
-                        </ul>
-                        <h4>Limitations</h4>
-                        <ul>
-                            {aiDemo.report.limitations.map((limitation, index) => (
-                                <li key={`${index}-${limitation}`}>{limitation}</li>
-                            ))}
-                        </ul>
-                        <p><strong>Suggested human review:</strong> {aiDemo.report.recommended_review}</p>
-                    </div>
-                )}
-            </section>}
-
-            {activeSection === 'alerts' && <section
-                className="dashboard-panel"
-                role="tabpanel"
-                aria-label="Integrity alerts"
-                style={styles.analyticsSection}
-            >
-                <div style={styles.alertHeader}>
-                    <h2>High-risk alerts</h2>
-                    <button
-                        type="button"
-                        onClick={() => void loadAlerts()}
-                        disabled={alertsLoading}
-                        style={styles.button}
-                    >
-                        {alertsLoading ? 'Loading alerts...' : 'Refresh alerts'}
-                    </button>
-                </div>
-                {alertsMessage && <p role="alert">{alertsMessage}</p>}
-                {alerts.length > 0 ? (
-                    <div style={styles.alertList}>
-                        {alerts.map((alert) => (
-                            <article className="alert-card" key={alert.id} style={styles.alertCard}>
-                                <div>
-                                    <strong>Alert {alert.id} · Session {alert.session_id}</strong>
-                                    <p>
-                                        Score {alert.integrity_score}/100 · {alert.risk_label} risk
-                                        · Trigger: {EVENT_LABELS[alert.trigger_event_type] || alert.trigger_event_type}
-                                    </p>
-                                    <p>Created: {formatDateTime(alert.created_at)}</p>
-                                    <label>
-                                        Status{' '}
-                                        <select
-                                            value={alert.status}
-                                            onChange={(event) => void updateAlertStatus(
-                                                alert.id,
-                                                event.target.value
-                                            )}
-                                        >
-                                            <option value="OPEN">Open</option>
-                                            <option value="REVIEWED">Reviewed</option>
-                                            <option value="RESOLVED">Resolved</option>
-                                        </select>
-                                    </label>
-                                </div>
-                                <div>
-                                    {alert.evidence_available ? (
-                                        <>
-                                            <button
-                                                type="button"
-                                                onClick={() => void showEvidence(alert.id)}
-                                                style={styles.button}
-                                            >
-                                                View screenshot evidence
-                                            </button>
-                                            <p>
-                                                Expires: {formatDateTime(alert.evidence_expires_at)}
-                                            </p>
-                                        </>
-                                    ) : (
-                                        <p>Screenshot evidence unavailable or expired.</p>
-                                    )}
-                                </div>
-                            </article>
-                        ))}
-                    </div>
-                ) : (
-                    !alertsLoading && <p>No high-risk alerts recorded.</p>
-                )}
-                {evidenceUrl && (
-                    <figure className="evidence-preview" style={styles.evidencePreview}>
-                        <img src={evidenceUrl} alt="Encrypted alert evidence screenshot" />
-                    </figure>
-                )}
-            </section>}
-
-            {activeSection === 'reports' && <>
-            <form onSubmit={loadReport} className="report-search" style={styles.form}>
-                <label htmlFor="session-id">Session ID</label>
-                <input
-                    id="session-id"
-                    type="number"
-                    min="1"
-                    value={sessionId}
-                    onChange={(event) => setSessionId(event.target.value)}
-                    required
-                    style={styles.input}
-                />
-                <button type="submit" disabled={loading} style={styles.button}>
-                    {loading ? 'Loading...' : 'Load report'}
-                </button>
-            </form>
-
-            {message && <p role="status">{message}</p>}
-
-            {report && (
-                <section className="dashboard-panel" aria-label={`Report for session ${report.session_id}`}>
-                    <div className="report-header" style={styles.reportHeader}>
-                        <div>
-                            <h2>Session {report.session_id}</h2>
-                            <p>Status: {report.session_status}</p>
-                            <p>
-                                Started: {report.start_time
-                                    ? formatDateTime(report.start_time)
-                                    : 'Not started'}
-                            </p>
-                            <p>
-                                Ended: {report.end_time
-                                    ? formatDateTime(report.end_time)
-                                    : 'Not submitted'}
-                            </p>
-                        </div>
-                        <div className="report-downloads" style={styles.downloads}>
-                            <button
-                                type="button"
-                                onClick={refreshReport}
-                                disabled={loading}
-                                style={styles.button}
-                            >
-                                {loading ? 'Refreshing...' : 'Refresh report'}
-                            </button>
-                            <button type="button" onClick={downloadCsv} style={styles.button}>
-                                Download CSV
-                            </button>
-                            <button type="button" onClick={downloadJson} style={styles.button}>
-                                Download JSON
-                            </button>
-                        </div>
-                    </div>
-
-                    <h3>Integrity indicator: {report.integrity_score}/100</h3>
-                    <p><strong>Risk level:</strong> {report.risk_label}</p>
-                    <p>
-                        Face presence: {report.face_presence_ratio === null
-                            ? 'No face samples recorded'
-                            : `${Math.round(report.face_presence_ratio * 100)}% (${report.face_present_samples}/${report.total_samples} checks)`}
-                    </p>
-                    <p>Face presence score penalty: {report.face_presence_penalty} points</p>
-                    <p style={styles.notice}>
-                        A score of 60 or lower automatically disqualifies and ends the session.
-                        Risk labels: Low (81-100), Medium (61-80), High (0-60).
-                        Face presence can reduce the score by up to 20 points.
-                        This rule-based indicator is not proof of misconduct.
-                        Camera-unavailable events are reported but do not reduce the score.
-                    </p>
-
-                    <h3>Event summary ({report.total_events} total)</h3>
-                    <div style={styles.summary}>
-                        {Object.entries(report.event_counts).map(([eventType, count]) => (
-                            <div key={eventType} style={styles.summaryItem}>
-                                <strong>{count}</strong>
-                                <span>{EVENT_LABELS[eventType] || eventType}</span>
-                                <small>
-                                    Score penalty: {report.score_penalties[eventType] ?? 0}
-                                </small>
-                            </div>
-                        ))}
-                    </div>
-
-                    <h3>Event timeline</h3>
-                    {report.events.length > 0 ? (
-                        <table style={styles.table}>
-                            <thead>
-                                <tr>
-                                    <th style={styles.cell}>Event</th>
-                                    <th style={styles.cell}>Recorded at</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {report.events.map((item) => (
-                                    <tr key={item.id}>
-                                        <td style={styles.cell}>
-                                            <strong>
-                                                {EVENT_LABELS[item.event_type] || item.event_type}
-                                            </strong>
-                                            <br />
-                                            <small>{item.event_type}</small>
-                                        </td>
-                                        <td style={styles.cell}>
-                                            {formatDateTime(item.occurred_at)}
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    ) : (
-                        <p>No events to show.</p>
-                    )}
-                </section>
-            )}
-            </>}
-        </main>
+            </section>
+        </PortalLayout>
     );
 }
-
-const styles = {
-    container: { maxWidth: '1440px', margin: '24px auto', padding: '24px' },
-    header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
-    headerActions: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
-    form: { display: 'flex', alignItems: 'center', gap: '12px', margin: '18px 0' },
-    analyticsSection: { margin: '28px 0', padding: '20px', background: '#f9fafb', borderRadius: '8px' },
-    analyticsCharts: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' },
-    analyticsChart: { width: '100%', height: 'auto', background: 'white', borderRadius: '6px' },
-    alertHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' },
-    alertList: { display: 'grid', gap: '12px' },
-    alertCard: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', padding: '14px', background: 'white', border: '1px solid #ddd', borderRadius: '8px' },
-    evidencePreview: { margin: '20px 0 0' },
-    input: { padding: '8px', width: '140px' },
-    button: { padding: '9px 14px', cursor: 'pointer' },
-    reportHeader: {
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'flex-start',
-        gap: '16px',
-        marginTop: '24px',
-    },
-    downloads: { display: 'flex', flexWrap: 'wrap', gap: '8px' },
-    notice: { padding: '12px', background: '#fff7ed', borderRadius: '6px' },
-    summary: {
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-        gap: '12px',
-    },
-    summaryItem: {
-        display: 'grid',
-        gap: '6px',
-        padding: '14px',
-        border: '1px solid #ddd',
-        borderRadius: '8px',
-    },
-    table: { width: '100%', borderCollapse: 'collapse', textAlign: 'left' },
-    cell: { borderBottom: '1px solid #ddd', padding: '10px' },
-};

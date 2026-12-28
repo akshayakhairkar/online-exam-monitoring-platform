@@ -1,22 +1,42 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
-import API from '../../api/axios';
+import { recordFaceMetrics, recordMonitoringEvent } from '../../api/examGuardApi';
 
-const VISION_WASM_PATH =
-    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
+const VISION_WASM_PATH = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
 const FACE_MISSING_AFTER_MS = 8000;
-const METRICS_FLUSH_INTERVAL_MS = 15000;
+const FACE_METRICS_BATCH_SIZE = 10;
 
 export default function FacePresenceMonitor({
     sessionId,
-    onDisqualified,
-    onEvidenceCaptureReady,
+    onEventRecorded,
+    onReadinessChange,
+    onMonitoringWarningChange,
 }) {
     const videoRef = useRef(null);
-    const cameraUnavailableReportedRef = useRef(false);
-    const [cameraStatus, setCameraStatus] = useState('Starting camera...');
+    const [cameraStatus, setCameraStatus] = useState('Starting camera…');
     const [errorMessage, setErrorMessage] = useState('');
     const [retryAttempt, setRetryAttempt] = useState(0);
+    const [cameraReady, setCameraReady] = useState(false);
+    const [previewReady, setPreviewReady] = useState(false);
+    const [faceDetected, setFaceDetected] = useState(false);
+
+    useEffect(() => {
+        onReadinessChange?.({
+            cameraReady,
+            previewReady,
+            faceDetected,
+            cameraStatus,
+            errorMessage,
+        });
+    }, [cameraReady, cameraStatus, errorMessage, faceDetected, onReadinessChange, previewReady]);
+
+    const handlePreviewReady = useCallback(() => {
+        const video = videoRef.current;
+        if (video && video.readyState >= 2 && video.videoWidth > 0) {
+            setPreviewReady(true);
+            if (sessionId) onMonitoringWarningChange?.('CAMERA_UNAVAILABLE', false);
+        }
+    }, [onMonitoringWarningChange, sessionId]);
 
     useEffect(() => {
         let active = true;
@@ -24,208 +44,160 @@ export default function FacePresenceMonitor({
         let videoTrack = null;
         let detector = null;
         let intervalId = null;
-        let metricsIntervalId = null;
         let missingSince = null;
         let faceMissingReported = false;
-        let pendingTotalSamples = 0;
-        let pendingFacePresentSamples = 0;
-        let pendingBatchId = null;
-        let metricsFlushInFlight = false;
-        let flushQueued = false;
+        let cameraUnavailableReported = false;
+        let totalFaceSamples = 0;
+        let facePresentSamples = 0;
+        let pendingMetricBatches = [];
+        let sendingMetricBatches = false;
 
-        const captureAndUploadEvidence = async (alertId) => {
-            const video = videoRef.current;
-            if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
-                return 'The webcam has no usable frame.';
-            }
-
+        async function reportEvent(eventType) {
+            if (!sessionId) return false;
             try {
-                const canvas = document.createElement('canvas');
-                canvas.width = video.videoWidth;
-                canvas.height = video.videoHeight;
-                const context = canvas.getContext('2d');
-                if (!context) {
-                    return 'Could not prepare the screenshot image.';
-                }
-                context.drawImage(video, 0, 0, canvas.width, canvas.height);
-                const image = await new Promise((resolve) => {
-                    canvas.toBlob(resolve, 'image/jpeg', 0.85);
-                });
-                if (!image) {
-                    return 'The browser could not encode the screenshot.';
-                }
-
-                const formData = new FormData();
-                formData.append('file', image, 'exam-evidence.jpg');
-                await API.post(
-                    `/sessions/${sessionId}/alerts/${alertId}/evidence`,
-                    formData,
-                    { headers: { 'Content-Type': 'multipart/form-data' } }
-                );
-                return null;
-            } catch (error) {
-                return (
-                    error.response?.data?.detail ||
-                    error.message ||
-                    'Request failed'
-                );
-            }
-        };
-
-        onEvidenceCaptureReady(captureAndUploadEvidence);
-
-        const flushFaceMetrics = async () => {
-            if (metricsFlushInFlight) {
-                flushQueued = true;
-                return;
-            }
-            if (pendingTotalSamples === 0) {
-                return;
-            }
-
-            metricsFlushInFlight = true;
-            let batchSaved = false;
-            const batch = {
-                batch_id: pendingBatchId || crypto.randomUUID(),
-                total_samples: pendingTotalSamples,
-                face_present_samples: pendingFacePresentSamples,
-            };
-            pendingBatchId = batch.batch_id;
-
-            try {
-                const response = await API.post(
-                    `/sessions/${sessionId}/face-metrics`,
-                    batch
-                );
-                pendingTotalSamples -= batch.total_samples;
-                pendingFacePresentSamples -= batch.face_present_samples;
-                pendingBatchId = null;
-                batchSaved = true;
-                if (response.data.session_status === 'DISQUALIFIED') {
-                    void onDisqualified(
-                        response.data.integrity_score,
-                        response.data.alert_id
-                    );
-                }
-            } catch (error) {
-                if (active) {
-                    const detail =
-                        error.response?.data?.detail ||
-                        error.message ||
-                        'Request failed';
-                    setErrorMessage(`Could not save face metrics: ${detail}`);
-                }
-            } finally {
-                metricsFlushInFlight = false;
-                const flushAgain =
-                    flushQueued && pendingTotalSamples > 0 && batchSaved;
-                flushQueued = false;
-                if (flushAgain) {
-                    void flushFaceMetrics();
-                }
-            }
-        };
-
-        const reportEvent = async (eventType) => {
-            try {
-                const response = await API.post(`/sessions/${sessionId}/events`, {
-                    event_type: eventType,
-                });
-                if (response.data.session_status === 'DISQUALIFIED') {
-                    void onDisqualified(
-                        response.data.integrity_score,
-                        response.data.alert_id
-                    );
-                }
+                const { data } = await recordMonitoringEvent(sessionId, eventType);
+                onEventRecorded?.(data);
                 return true;
             } catch (error) {
                 if (active) {
-                    const detail =
+                    setErrorMessage(
                         error.response?.data?.detail ||
                         error.message ||
-                        'Request failed';
-                    setErrorMessage(`Could not save ${eventType} event: ${detail}`);
+                        `Could not record ${eventType}.`,
+                    );
                 }
                 return false;
             }
-        };
+        }
 
-        const reportCameraUnavailable = async (message) => {
+        async function sendPendingMetricBatches() {
+            if (!sessionId || sendingMetricBatches || pendingMetricBatches.length === 0) return;
+
+            sendingMetricBatches = true;
+            try {
+                while (pendingMetricBatches.length > 0) {
+                    const batch = pendingMetricBatches[0];
+                    try {
+                        const { data } = await recordFaceMetrics(sessionId, batch);
+                        pendingMetricBatches.shift();
+                        if (typeof data?.session_status === 'string') {
+                            onEventRecorded?.({ session_status: data.session_status });
+                        }
+                    } catch (error) {
+                        if (active) {
+                            setErrorMessage(
+                                error.response?.data?.detail ||
+                                error.message ||
+                                'Could not record face metrics.',
+                            );
+                        }
+                        return;
+                    }
+                }
+            } finally {
+                sendingMetricBatches = false;
+            }
+        }
+
+        function queueFaceMetricBatch(flushPartial = false) {
+            if (!sessionId || totalFaceSamples === 0) return;
+            if (!flushPartial && totalFaceSamples < FACE_METRICS_BATCH_SIZE) return;
+
+            pendingMetricBatches.push({
+                batch_id: crypto.randomUUID(),
+                total_samples: totalFaceSamples,
+                face_present_samples: facePresentSamples,
+            });
+            totalFaceSamples = 0;
+            facePresentSamples = 0;
+            void sendPendingMetricBatches();
+        }
+
+        async function reportCameraUnavailable(message) {
             setCameraStatus('Camera unavailable');
             setErrorMessage(message);
-            if (!cameraUnavailableReportedRef.current) {
-                cameraUnavailableReportedRef.current = true;
+            setCameraReady(false);
+            setPreviewReady(false);
+            setFaceDetected(false);
+            if (sessionId) onMonitoringWarningChange?.('CAMERA_UNAVAILABLE', true);
+            if (!cameraUnavailableReported) {
+                cameraUnavailableReported = true;
                 await reportEvent('CAMERA_UNAVAILABLE');
             }
-        };
+        }
 
-        const stopStream = () => {
-            if (stream) {
-                stream.getTracks().forEach((track) => track.stop());
-                if (videoRef.current?.srcObject === stream) {
-                    videoRef.current.srcObject = null;
-                }
-                stream = null;
+        function stopStream() {
+            if (!stream) return;
+            stream.getTracks().forEach((track) => track.stop());
+            if (videoRef.current?.srcObject === stream) {
+                videoRef.current.srcObject = null;
             }
-        };
+            stream = null;
+        }
 
-        const checkFace = () => {
+        function checkFace() {
             const video = videoRef.current;
             if (!active || !detector || !video || video.readyState < 2) return;
 
             try {
                 const result = detector.detectForVideo(video, performance.now());
-                pendingTotalSamples += 1;
-                if (result.detections.length > 0) {
-                    pendingFacePresentSamples += 1;
+                const hasDetectedFace = result.detections.length > 0;
+                if (sessionId) {
+                    totalFaceSamples += 1;
+                    if (hasDetectedFace) facePresentSamples += 1;
+                    queueFaceMetricBatch();
+                }
+
+                if (hasDetectedFace) {
                     missingSince = null;
                     faceMissingReported = false;
+                    if (sessionId) onMonitoringWarningChange?.('FACE_MISSING', false);
+                    setFaceDetected(true);
                     setCameraStatus('Face detected');
                     setErrorMessage('');
                     return;
                 }
 
-                if (missingSince === null) {
-                    missingSince = Date.now();
-                }
-
+                setFaceDetected(false);
+                if (missingSince === null) missingSince = Date.now();
                 if (Date.now() - missingSince >= FACE_MISSING_AFTER_MS) {
                     setCameraStatus('No face detected');
                     if (!faceMissingReported) {
                         faceMissingReported = true;
+                        if (sessionId) onMonitoringWarningChange?.('FACE_MISSING', true);
                         void reportEvent('FACE_MISSING');
                     }
                 } else {
-                    setCameraStatus('Checking for face...');
+                    setCameraStatus('Checking for face…');
                 }
             } catch (error) {
+                setFaceDetected(false);
                 setCameraStatus('Face detection stopped');
                 setErrorMessage(error.message || 'Face detection failed.');
                 window.clearInterval(intervalId);
             }
-        };
+        }
 
-        const handleTrackEnded = () => {
-            if (active) {
-                void reportCameraUnavailable('The camera disconnected during the exam.');
-            }
-        };
+        function handleTrackEnded() {
+            if (!active) return;
+            void reportCameraUnavailable(
+                sessionId
+                    ? 'The camera disconnected during the session.'
+                    : 'The camera disconnected. Reconnect it, then retry.',
+            );
+        }
 
-        const startMonitoring = async () => {
+        async function startMonitoring() {
             if (!navigator.mediaDevices?.getUserMedia) {
                 await reportCameraUnavailable(
-                    'Camera access is not available. Use a supported browser on localhost or HTTPS.'
+                    'Camera access requires a supported browser on localhost or HTTPS.',
                 );
                 return;
             }
 
             try {
                 stream = await navigator.mediaDevices.getUserMedia({
-                    video: {
-                        facingMode: 'user',
-                        width: { ideal: 640 },
-                        height: { ideal: 480 },
-                    },
+                    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
                     audio: false,
                 });
             } catch (error) {
@@ -233,7 +205,7 @@ export default function FacePresenceMonitor({
                     const message = error.name === 'NotAllowedError'
                         ? 'Camera permission was denied. Allow camera access, then retry.'
                         : error.name === 'NotFoundError'
-                            ? 'No camera was found.'
+                            ? 'No camera was found on this device.'
                             : error.message || 'Could not access the camera.';
                     await reportCameraUnavailable(message);
                 }
@@ -245,16 +217,18 @@ export default function FacePresenceMonitor({
                 return;
             }
 
+            setCameraReady(true);
             const video = videoRef.current;
             if (!video) {
                 stopStream();
+                setCameraReady(false);
                 return;
             }
-
             video.srcObject = stream;
 
             try {
                 await video.play();
+                if (video.readyState >= 2 && video.videoWidth > 0) handlePreviewReady();
                 const vision = await FilesetResolver.forVisionTasks(VISION_WASM_PATH);
                 detector = await FaceDetector.createFromOptions(vision, {
                     baseOptions: {
@@ -267,8 +241,12 @@ export default function FacePresenceMonitor({
             } catch (error) {
                 if (active) {
                     setCameraStatus('Face detection unavailable');
-                    setErrorMessage(error.message || 'Could not initialize face detection.');
+                    setErrorMessage(
+                        error.message || 'Could not initialize face detection. Check your internet connection and retry.',
+                    );
+                    setFaceDetected(false);
                 }
+                setPreviewReady(false);
                 stopStream();
                 return;
             }
@@ -282,70 +260,71 @@ export default function FacePresenceMonitor({
 
             videoTrack = stream.getVideoTracks()[0];
             videoTrack?.addEventListener('ended', handleTrackEnded);
-            cameraUnavailableReportedRef.current = false;
             setCameraStatus('Face monitoring active');
             intervalId = window.setInterval(checkFace, 1000);
-            metricsIntervalId = window.setInterval(
-                () => void flushFaceMetrics(),
-                METRICS_FLUSH_INTERVAL_MS
-            );
-        };
+        }
 
         void startMonitoring();
 
         return () => {
             active = false;
             window.clearInterval(intervalId);
-            window.clearInterval(metricsIntervalId);
-            void flushFaceMetrics();
+            queueFaceMetricBatch(true);
+            void sendPendingMetricBatches();
             videoTrack?.removeEventListener('ended', handleTrackEnded);
             stopStream();
             detector?.close();
-            onEvidenceCaptureReady(null);
         };
-    }, [
-        sessionId,
-        retryAttempt,
-        onDisqualified,
-        onEvidenceCaptureReady,
-    ]);
+    }, [handlePreviewReady, onEventRecorded, onMonitoringWarningChange, sessionId, retryAttempt]);
 
-    const retryCamera = () => {
-        setCameraStatus('Starting camera...');
+    function retryCamera() {
+        setCameraStatus('Starting camera…');
         setErrorMessage('');
+        setCameraReady(false);
+        setPreviewReady(false);
+        setFaceDetected(false);
         setRetryAttempt((attempt) => attempt + 1);
-    };
+    }
+
+    const statusDescription = {
+        'Starting camera…': 'Starting the camera and face checks.',
+        'Face monitoring active': 'Camera is active. Move into the view for a face check.',
+        'Face detected': 'A face is visible in the camera preview.',
+        'Checking for face…': 'Looking for a face. Center your face in the camera view.',
+        'No face detected': 'No face detected. Center your face in the camera view.',
+        'Camera unavailable': 'Camera unavailable. Check browser permission and camera connection.',
+        'Face detection unavailable': 'Face detection could not start. Check your connection and retry.',
+        'Face detection stopped': 'Face detection stopped. Retry the face checks.',
+    }[cameraStatus] || cameraStatus;
 
     return (
-        <section aria-label="Webcam face-presence monitoring" style={styles.container}>
-            <video
-                ref={videoRef}
-                autoPlay
-                muted
-                playsInline
-                style={styles.video}
-            />
-            <p aria-live="polite">{cameraStatus}</p>
-            {errorMessage && <p role="alert">{errorMessage}</p>}
-            {(cameraStatus === 'Camera unavailable' ||
-                cameraStatus === 'Face detection unavailable') && (
-                <button
-                    type="button"
-                    onClick={retryCamera}
-                >
+        <div className="face-monitor">
+            <div className="face-monitor__video-wrap">
+                <video
+                    ref={videoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    aria-label="Local camera preview"
+                    onLoadedData={handlePreviewReady}
+                    onPlaying={handlePreviewReady}
+                />
+                <span className={`face-monitor__badge${cameraStatus === 'Face detected' || cameraStatus === 'Face monitoring active' ? ' is-ready' : ''}`}>
+                    <span />{cameraStatus}
+                </span>
+            </div>
+            <p className="face-monitor__status" aria-live="polite">
+                {statusDescription}
+            </p>
+            {errorMessage && <p className="inline-error" role="alert">{errorMessage}</p>}
+            {(cameraStatus === 'Camera unavailable'
+                || cameraStatus === 'Face detection unavailable'
+                || (!sessionId && cameraStatus === 'Face detection stopped')
+                || (!sessionId && cameraStatus !== 'Starting camera…' && !previewReady)) && (
+                <button className="button button--outline button--small" type="button" onClick={retryCamera}>
                     Retry camera
                 </button>
             )}
-        </section>
+        </div>
     );
 }
-
-const styles = {
-    container: { marginTop: '20px' },
-    video: {
-        width: '100%',
-        maxWidth: '360px',
-        borderRadius: '8px',
-        backgroundColor: '#111827',
-    },
-};
